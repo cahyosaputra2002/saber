@@ -17,7 +17,8 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-_MODULES = ["saber.plugins.recon", "saber.plugins.vulnscan"]  # phase 1-2
+_MODULES = ["saber.plugins.recon", "saber.plugins.vulnscan",
+            "saber.plugins.exploit"]  # phase 1-3
 
 
 def _load_modules() -> None:
@@ -112,6 +113,9 @@ def scan(
         out = registry.run(name, allowed, ctx)
         if out.get("error"):
             typer.echo(f"    [!] {out['error']}")
+        if not out.get("results") and not out.get("error"):
+            typer.echo(f"    [i] no work configured for {name} "
+                       f"(register modules/options in your saber config)")
         for res in out.get("results", []):
             if "open_ports" in res:          # recon
                 typer.echo(f"    {res['target']}: ports={res['open_ports']}"
@@ -123,6 +127,12 @@ def scan(
                 for f in res["findings"]:
                     typer.echo(f"      [{f['severity'].upper()}] {f['name']}"
                                f" ({f['template_id']}) @ {f['matched_at']}")
+            elif "job_id" in res:            # exploit
+                typer.echo(f"    {res['target']}: module={res['module']}"
+                           f" job={res['job_id']}"
+                           f" sessions={res['sessions']}")
+                if res.get("error"):
+                    typer.echo(f"      [!] {res['error']}")
             else:
                 typer.echo(f"    {res}")
     store.close()

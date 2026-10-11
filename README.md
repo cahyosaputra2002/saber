@@ -11,10 +11,12 @@ by this tool.** Saber logs actions, but logging is not consent.
 
 ## Status
 
-Phases 0–2 (foundation, recon, vuln scan) — complete. Phases 3–5
-(exploitation, LLM triage, reporting) are not yet built.
+Phases 0–3 (foundation, recon, vuln scan, exploitation) — complete. Phases 4–5
+(LLM triage, reporting) are not yet built. Exploitation needs msfrpcd in WSL2
+(reboot required to enable the VM platform on this machine).
 
-| `saber/plugins/vulnscan.py` | Nuclei wrapper — parses JSONL, records findings |
+| `saber/plugins/exploit.py` | Metasploit orchestration via msfrpcd — launch modules, collect sessions, run post-ex commands |
+| `saber/core/msf.py` | Injectable Metasploit RPC client (pymetasploit3), fail-fast on daemon down |
 | `saber/core/net.py` | Injectable network layer (DNS / TCP / TLS), hermetic tests |
 | `saber/core/registry.py` | Plugin registry; modules self-register on import |
 | `saber/core/scope.py` | **Hard** scope gate: any target whose resolved addresses fall outside `allow` or inside `deny` is refused, before any traffic is sent |
@@ -67,11 +69,27 @@ python -c "import zipfile; zipfile.ZipFile('nuclei.zip').extractall('tools')"
 ./tools/nuclei.exe -version
 ```
 
+### Metasploit / msfrpcd (exploit module)
+
+`exploit` drives the Metasploit RPC daemon. Start it in WSL2 once:
+
+```bash
+# WSL2 (Ubuntu-22.04)
+sudo apt install metasploit-framework
+msfrpcd -P msf -a 0.0.0.0 -p 55552 -U msf
+```
+
+The Windows side connects to `http://127.0.0.1:55552` (config: `msfrpc_uri`).
+The plugin runs module specs with target-aware options, collects opened
+sessions, and runs post-exploitation commands against them. Without the daemon
+it reports an actionable error instead of hanging. In `--dry-run` mode it
+connects to nothing and records the launch intent only.
+
 ## Development
 
 ```bash
 python -m venv .venv
-.venv/Scripts/python.exe -m pip install typer pyyaml pytest
+.venv/Scripts/python.exe -m pip install -r requirements.txt
 .venv/Scripts/python.exe -m pytest tests/
 ```
 
