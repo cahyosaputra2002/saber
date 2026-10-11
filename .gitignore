@@ -7,6 +7,5 @@ saber.db-journal
 .pytest_cache/
 # bundled nuclei binary (46MB, downloaded) — keep out of git
 tools/
-# ad-hoc smoke-test scope files
-real_scope.yaml
-nuclei.zip
+# working memory, not source
+ACTIVE_TASK_STATE.md
