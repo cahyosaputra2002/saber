@@ -2,7 +2,7 @@
 
 - subdomain enumeration via DNS wordlist (pure resolution, no brute-force HTTP)
 - TCP connect port scan (threaded)
-- service detection via banner grab + basic HTTP fingerprint
+- service detection via TLS probe + banner grab + basic HTTP fingerprint
 
 Every network action resolves through ScopeGate first. In dry_run mode, the
 plugin reports what it WOULD do and sends nothing.
@@ -106,13 +106,24 @@ class ReconPlugin(SaberPlugin):
             list(pool.map(probe, self.ports))
         return sorted(set(open_ports))
 
-    def _detect_services(self, ip: str, open_ports: list[int]) -> dict[int, str]:
+    def _detect_services(self, host: str, ip: str, open_ports: list[int]) -> dict[int, str]:
         services: dict[int, str] = {}
+        tls_ports = {443, 8443}
 
         def grab(port: int) -> None:
+            # TLS ports: probe the handshake first so we never mislabel a TLS
+            # service as plain HTTP (the fase-1 443 false positive).
+            if port in tls_ports:
+                version = self.net.tls_handshake(host, ip, port, timeout=3.0)
+                if version is not None:
+                    services[port] = f"https ({version})"
+                    return
+                services[port] = SERVICE_HINTS.get(port, "unknown") + " (no TLS)"
+                return
+
             payload = b""
-            if port in (80, 8080) or port in (443, 8443):
-                payload = b"HEAD / HTTP/1.0\r\nHost: " + ip.encode() + b"\r\n\r\n"
+            if port in (80, 8080):
+                payload = b"HEAD / HTTP/1.0\r\nHost: " + host.encode() + b"\r\n\r\n"
             banner = self.net.banner_grab(ip, port, timeout=3.0, payload=payload)
             hint = SERVICE_HINTS.get(port, "unknown")
             if banner:
@@ -162,7 +173,7 @@ class ReconPlugin(SaberPlugin):
                 res.open_ports.extend(open_ports)
                 ctx.evidence.audit(actor="recon", action="portscan.done",
                                    target=ip, detail={"open": open_ports})
-                res.services.update(self._detect_services(ip, open_ports))
+                res.services.update(self._detect_services(base_host, ip, open_ports))
             res.open_ports = sorted(set(res.open_ports))
 
             if res.open_ports:

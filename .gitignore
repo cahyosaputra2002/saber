@@ -5,3 +5,8 @@ saber.db
 saber.db-journal
 *.egg-info/
 .pytest_cache/
+# bundled nuclei binary (46MB, downloaded) — keep out of git
+tools/
+# ad-hoc smoke-test scope files
+real_scope.yaml
+nuclei.zip

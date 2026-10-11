@@ -17,7 +17,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-_MODULES = ["saber.plugins.recon"]  # phase 1: recon only
+_MODULES = ["saber.plugins.recon", "saber.plugins.vulnscan"]  # phase 1-2
 
 
 def _load_modules() -> None:
@@ -110,11 +110,21 @@ def scan(
     for name in requested:
         typer.echo(f"[+] running module: {name}")
         out = registry.run(name, allowed, ctx)
+        if out.get("error"):
+            typer.echo(f"    [!] {out['error']}")
         for res in out.get("results", []):
-            typer.echo(f"    {res['target']}: ports={res.get('open_ports', [])}"
-                       f" services={res.get('services', {})}"
-                       f" subdomains={len(res.get('subdomains', []))}")
-    typer.echo(f"[+] done. {len(allowed)} target(s), {len(requested)} module(s).")
+            if "open_ports" in res:          # recon
+                typer.echo(f"    {res['target']}: ports={res['open_ports']}"
+                           f" services={res.get('services', {})}"
+                           f" subdomains={len(res.get('subdomains', []))}")
+            elif "findings" in res:          # vulnscan
+                typer.echo(f"    {res['target']}: {len(res['findings'])} finding(s)"
+                           + (" [dry-run]" if res.get("dry_run") else ""))
+                for f in res["findings"]:
+                    typer.echo(f"      [{f['severity'].upper()}] {f['name']}"
+                               f" ({f['template_id']}) @ {f['matched_at']}")
+            else:
+                typer.echo(f"    {res}")
     store.close()
 
 

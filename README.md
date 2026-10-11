@@ -11,13 +11,12 @@ by this tool.** Saber logs actions, but logging is not consent.
 
 ## Status
 
-Phase 0 (foundation) — complete. Phases 1–5 (recon → exploitation → reporting)
-are not yet built.
+Phases 0–2 (foundation, recon, vuln scan) — complete. Phases 3–5
+(exploitation, LLM triage, reporting) are not yet built.
 
-## What exists
-
-| Component | Purpose |
-|---|---|
+| `saber/plugins/vulnscan.py` | Nuclei wrapper — parses JSONL, records findings |
+| `saber/core/net.py` | Injectable network layer (DNS / TCP / TLS), hermetic tests |
+| `saber/core/registry.py` | Plugin registry; modules self-register on import |
 | `saber/core/scope.py` | **Hard** scope gate: any target whose resolved addresses fall outside `allow` or inside `deny` is refused, before any traffic is sent |
 | `saber/core/config.py` | Guardrail config, all **soft** by operator decision (warn, never block, fully configurable) |
 | `saber/core/evidence.py` | SQLite append-only audit log + signed findings (sha256 evidence hash) |
@@ -50,8 +49,22 @@ python -m saber check 10.10.14.1 --scope-file scope.yaml
 # 3. Review guardrail state
 python -m saber guardrail-report
 
-# 4. Run (no modules registered yet — phase 0)
-python -m saber scan 10.10.14.1 --scope-file scope.yaml --dry-run
+# 4. Recon + vuln scan (phases 0-2)
+python -m saber scan 10.10.14.1 --scope-file scope.yaml
+python -m saber scan 10.10.14.1 --scope-file scope.yaml --modules recon,vulnscan --dry-run
+```
+
+### Nuclei binary
+
+`vulnscan` shells out to the external `nuclei` binary. Resolve order:
+`binary=` arg → `NUCLEI_BINARY` env → `./tools/nuclei.exe` → PATH.
+
+Download (one-time):
+
+```bash
+curl -sL -o nuclei.zip https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_windows_amd64.zip
+python -c "import zipfile; zipfile.ZipFile('nuclei.zip').extractall('tools')"
+./tools/nuclei.exe -version
 ```
 
 ## Development

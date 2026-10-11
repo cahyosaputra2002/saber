@@ -7,6 +7,7 @@ connections) and modules never touch sockets directly.
 from __future__ import annotations
 
 import socket
+import ssl
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -20,10 +21,12 @@ class NetworkProvider(Protocol):
 
     def banner_grab(self, ip: str, port: int, timeout: float, payload: bytes) -> bytes: ...
 
+    def tls_handshake(self, host: str, ip: str, port: int, timeout: float) -> str | None: ...
+
 
 @dataclass
 class RealNetwork:
-    """Production provider: real DNS + real TCP. No mocking, no caching."""
+    """Production provider: real DNS + real TCP + real TLS. No mocking."""
 
     def resolve(self, host: str) -> list[str]:
         try:
@@ -58,3 +61,17 @@ class RealNetwork:
             return b""
         finally:
             s.close()
+
+    def tls_handshake(self, host: str, ip: str, port: int, timeout: float) -> str | None:
+        """Attempt a TLS handshake; return the server's TLS version, or None if
+        the port does not speak TLS. Used to avoid the plain-HTTP-on-443
+        fingerprint false positive."""
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        try:
+            with socket.create_connection((ip, port), timeout=timeout) as sock:
+                with ctx.wrap_socket(sock, server_hostname=host) as tls:
+                    return tls.version()
+        except (OSError, ssl.SSLError):
+            return None

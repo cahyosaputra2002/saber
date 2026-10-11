@@ -36,6 +36,7 @@ class StubNet:
         }
         self.connects: list[tuple[str, int]] = []
         self.banner_calls: list[tuple[str, int]] = []
+        self.tls_ports: set[int] = {443}
 
     def resolve(self, host: str) -> list[str]:
         import ipaddress
@@ -54,6 +55,11 @@ class StubNet:
         self.banner_calls.append((ip, port))
         return self.banners.get((ip, port), b"")
 
+    def tls_handshake(self, host: str, ip: str, port: int, timeout: float) -> str | None:
+        if port in self.tls_ports:
+            return "TLSv1.3"
+        return None
+
 
 @pytest.fixture
 def net() -> StubNet:
@@ -67,6 +73,15 @@ def ctx(tmp_path) -> ModuleContext:
     gate = ScopeGate(scope, resolver=lambda h: StubNet().resolve(h))
     store = EvidenceStore(tmp_path / "t.db")
     return ModuleContext(scope=gate, evidence=store, config=GuardrailConfig())
+
+
+def test_recon_labels_non_tls_443(ctx: ModuleContext, net: StubNet) -> None:
+    """Port 443 open but no TLS handshake → labelled, not silently misdetected."""
+    net.tls_ports = set()  # 443 no longer speaks TLS
+    net.open_ports["10.10.14.10"] = [443]
+    plugin = ReconPlugin(net=net)
+    out = plugin.run(["10.10.14.10"], ctx)
+    assert out["results"][0]["services"][443] == "https (no TLS)"
 
 
 def test_recon_finds_open_ports(ctx: ModuleContext, net: StubNet) -> None:
@@ -83,7 +98,7 @@ def test_recon_detects_services(ctx: ModuleContext, net: StubNet) -> None:
     services = out["results"][0]["services"]
     assert services[22].startswith("ssh (SSH-2.0-OpenSSH")
     assert "nginx" in services[80]
-    assert services[443] == "https"
+    assert services[443] == "https (TLSv1.3)"
 
 
 def test_recon_records_finding_on_open_ports(ctx: ModuleContext, net: StubNet) -> None:
