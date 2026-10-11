@@ -10,9 +10,8 @@ Pasal 30/33. **The operator bears full responsibility for every action executed
 by this tool.** Saber logs actions, but logging is not consent.
 
 Phases 0–5 (foundation, recon, vuln scan, exploitation, LLM triage, reporting)
-— complete. Exploitation needs msfrpcd in WSL2 (reboot required to enable the VM
-platform on this machine). Triage and reporting are pure-Python and need no
-daemon.
+— complete and verified end-to-end (exploit tested live against a real
+msfrpcd in WSL2). Triage and reporting are pure-Python and need no daemon.
 
 | `saber/plugins/exploit.py` | Metasploit orchestration via msfrpcd — launch modules, collect sessions, run post-ex commands |
 | `saber/core/msf.py` | Injectable Metasploit RPC client (pymetasploit3), fail-fast on daemon down |
@@ -60,6 +59,9 @@ python -m saber scan 10.10.14.1 --scope-file scope.yaml --modules recon,vulnscan
 # 5. Triage findings via LLM, then generate the report
 python -m saber scan 10.10.14.1 --scope-file scope.yaml --modules vulnscan,triage
 python -m saber report --scope-file scope.yaml --outdir reports
+
+# 6. Exploit (needs msfrpcd in WSL2 — see the Metasploit section below)
+python -m saber scan 10.10.14.1 --scope-file scope.yaml --config-file saber.yaml --modules exploit
 ```
 
 ### LLM triage (phase 4)
@@ -131,21 +133,56 @@ python -c "import zipfile; zipfile.ZipFile('nuclei.zip').extractall('tools')"
 
 ### Metasploit / msfrpcd (exploit module)
 
-`exploit` drives the Metasploit RPC daemon. Start it in WSL2 once:
+`exploit` drives the Metasploit RPC daemon. Metasploit is **not** in Ubuntu's
+default apt repos (only as a snap, which needs systemd and is fragile in
+WSL2); use the official Rapid7 repo instead. Once, in WSL2:
 
 ```bash
-# WSL2 (Ubuntu-22.04)
-sudo apt install metasploit-framework
+# WSL2 (Ubuntu-22.04) — as root
+gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C048F0B49DEEC457
+gpg --export C048F0B49DEEC457 \
+  | tee /etc/apt/trusted.gpg.d/metasploit.asc >/dev/null
+echo 'deb https://apt.metasploit.com/ buster main' \
+  > /etc/apt/sources.list.d/metasploit.list
+apt update && apt install -y metasploit-framework
+
+# start the RPC daemon (SSL on 55552 by default)
 msfrpcd -P msf -a 0.0.0.0 -p 55552 -U msf
 ```
 
-The Windows side connects to `http://127.0.0.1:55552` (config: `msfrpc_uri`).
-The plugin runs module specs with target-aware options, collects opened
-sessions, and runs post-exploitation commands against them. Without the daemon
-it reports an actionable error instead of hanging. In `--dry-run` mode it
-connects to nothing and records the launch intent only.
+The Windows side connects to `127.0.0.1:55552` over **SSL** (config keys:
+`modules.exploit.msfrpc_host` / `.msfrpc_port` / `.msfrpc_ssl`). WSL2 forwards
+localhost to Windows automatically. The plugin runs module specs with
+target-aware options, collects opened sessions, and runs post-exploitation
+commands against them. Without the daemon it reports an actionable error
+instead of hanging. In `--dry-run` mode it connects to nothing and records the
+launch intent only.
 
+Configure which modules to run in `saber.yaml`:
+
+```yaml
+modules:
+  exploit:
+    msfrpc_host: 127.0.0.1
+    msfrpc_port: 55552
+    msfrpc_ssl: true
+    msfrpc_password: msf
+    exploit_specs:
+      - type: auxiliary
+        name: auxiliary/scanner/portscan/tcp
+        options:
+          PORTS: "22,80,443"
+          THREADS: 10
+      - type: exploit
+        name: exploit/multi/handler
+        payload: cmd/unix/reverse_python
+    post_commands: ["id", "uname -a"]
+```
+
+`exploit_specs` entries are `type` / `name` / `options` / `payload`. `RHOSTS`
+is set per-target from the scope gate — don't hardcode it.
 ## Development
+
 
 ```bash
 python -m venv .venv

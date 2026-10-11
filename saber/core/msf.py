@@ -48,9 +48,10 @@ class MsfError(RuntimeError):
 class MsfClient:
     """Production client. Lazily connects on first use."""
 
-    uri: str = "http://127.0.0.1:55552"
+    server: str = "127.0.0.1"
+    port: int = 55552
     password: str = "msf"
-    ssl: bool = False
+    ssl: bool = True                 # msfrpcd enables SSL by default
     _client: Any = field(default=None, repr=False)
     _connected: bool = field(default=False, repr=False)
 
@@ -62,11 +63,13 @@ class MsfClient:
         except ImportError as exc:  # pragma: no cover - env guard
             raise MsfError("pymetasploit3 is not installed") from exc
         try:
-            self._client = MsfRpcClient(self.password, uri=self.uri, ssl=self.ssl)
+            self._client = MsfRpcClient(
+                self.password, server=self.server, port=self.port, ssl=self.ssl)
         except Exception as exc:
             raise MsfError(
-                f"cannot reach msfrpcd at {self.uri} — is the daemon running? "
-                f"(in WSL2: msfrpcd -P {self.password} -a 0.0.0.0 -p 55552)"
+                f"cannot reach msfrpcd at {self.server}:{self.port} "
+                f"({'ssl' if self.ssl else 'plain'}) — is the daemon running? "
+                f"(in WSL2: msfrpcd -P {self.password} -a 0.0.0.0 -p {self.port})"
             ) from exc
         self._connected = True
 
@@ -75,14 +78,23 @@ class MsfClient:
         return self._client.modules
 
     def list_modules(self, module_type: str) -> list[str]:
+        # pymetasploit3 exposes module lists as properties per type
+        _by_type = {"exploit": "exploits", "auxiliary": "auxiliary",
+                    "post": "post", "payload": "payloads",
+                    "encoder": "encoders", "nop": "nops", "evasion": "evasion"}
+        attr = _by_type.get(module_type, module_type)
+        if not hasattr(self._modules(), attr):
+            raise MsfError(f"list_modules({module_type!r}) failed: "
+                           f"no such module type on the daemon")
         try:
-            return list(self._modules().list(module_type))
+            return list(getattr(self._modules(), attr))
         except Exception as exc:
             raise MsfError(f"list_modules({module_type!r}) failed") from exc
 
     def module_info(self, module_type: str, name: str) -> dict[str, Any]:
         try:
-            return self._modules().info(module_type, name)
+            mod = self._modules().use(module_type, name)
+            return dict(mod.info)
         except Exception as exc:
             raise MsfError(f"module_info({module_type!r}, {name!r}) failed") from exc
 
@@ -93,10 +105,13 @@ class MsfClient:
             for key, value in options.items():
                 mod[key] = value
             if payload:
-                mod.execute(payload=payload)
+                ran = mod.execute(payload=payload)
             else:
-                mod.execute()
-            return {"module": name, "job_id": getattr(mod, "job_id", None),
+                ran = mod.execute()
+            # pymetasploit3 returns {'job_id', 'uuid'} from execute() itself;
+            # the module object carries no job id afterwards.
+            job_id = ran.get("job_id") if isinstance(ran, dict) else None
+            return {"module": name, "job_id": job_id,
                     "options": dict(options), "payload": payload}
         except Exception as exc:
             raise MsfError(f"execute({module_type!r}, {name!r}) failed") from exc
@@ -104,8 +119,8 @@ class MsfClient:
     def list_sessions(self) -> dict[int, dict[str, Any]]:
         try:
             self.connect()
-            raw = self._client.sessions
-            return {int(k): dict(v) for k, v in raw.items()}
+            return {int(k): dict(v)
+                    for k, v in self._client.sessions.list.items()}
         except Exception as exc:
             raise MsfError("list_sessions failed") from exc
 

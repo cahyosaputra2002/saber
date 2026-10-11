@@ -40,7 +40,9 @@ DEFAULT_CONFIG = {
             "llm_timeout_sec": 60,
             "llm_max_tokens": 2048,
         },
-        "exploit": {"msfrpc_uri": "http://127.0.0.1:55552"},
+        "exploit": {"msfrpc_host": "127.0.0.1", "msfrpc_port": 55552,
+                    "msfrpc_ssl": True, "msfrpc_password": "msf",
+                    "exploit_specs": [], "post_commands": []},
     },
 }
 
@@ -55,12 +57,17 @@ class GuardrailConfig:
     dry_run_default: bool = True
     audit_enabled: bool = True
     hash_artifacts: bool = True
-    msfrpc_uri: str = "http://127.0.0.1:55552"
+    msfrpc_host: str = "127.0.0.1"
+    msfrpc_port: int = 55552
+    msfrpc_ssl: bool = True
+    msfrpc_password: str = "msf"
     llm_base_url: str = "http://127.0.0.1:1234/v1"
     llm_model: str = "local"
     llm_api_key_env: str = "SABER_LLM_API_KEY"
     llm_timeout_sec: int = 60
     llm_max_tokens: int = 2048
+    exploit_specs: list = field(default_factory=list)
+    post_commands: list = field(default_factory=list)
 
     def warnings(self) -> list[str]:
         """Soft warnings shown at startup. Empty when all defaults are kept."""
@@ -111,5 +118,10 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         llm_api_key_env=str(triage_mod.get("llm_api_key_env", DEFAULT_CONFIG["modules"]["triage"]["llm_api_key_env"])),
         llm_timeout_sec=int(triage_mod.get("llm_timeout_sec", DEFAULT_CONFIG["modules"]["triage"]["llm_timeout_sec"])),
         llm_max_tokens=int(triage_mod.get("llm_max_tokens", DEFAULT_CONFIG["modules"]["triage"]["llm_max_tokens"])),
-        msfrpc_uri=str(exploit_mod.get("msfrpc_uri", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_uri"])),
+        msfrpc_host=str(exploit_mod.get("msfrpc_host", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_host"])),
+        msfrpc_port=int(exploit_mod.get("msfrpc_port", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_port"])),
+        msfrpc_ssl=bool(exploit_mod.get("msfrpc_ssl", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_ssl"])),
+        msfrpc_password=str(exploit_mod.get("msfrpc_password", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_password"])),
+        exploit_specs=list(exploit_mod.get("exploit_specs", DEFAULT_CONFIG["modules"]["exploit"]["exploit_specs"])),
+        post_commands=list(exploit_mod.get("post_commands", DEFAULT_CONFIG["modules"]["exploit"]["post_commands"])),
     )
