@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +34,30 @@ SEVERITY_MAP = {
     "low": "low",
     "info": "info",
 }
+
+
+def _tcp_ok(ip: str, port: int, timeout: float) -> bool:
+    s = socket.socket()
+    s.settimeout(timeout)
+    try:
+        s.connect((ip, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _tls_ok(host: str, ip: str, port: int, timeout: float) -> bool:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((ip, port), timeout=timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as tls:
+                return bool(tls.version())
+    except (OSError, ssl.SSLError):
+        return False
 
 
 def find_nuclei(binary: str | None = None) -> str | None:
@@ -55,12 +81,15 @@ class VulnScanPlugin(SaberPlugin):
     def __init__(self, binary: str | None = None,
                  templates: list[str] | None = None,
                  timeout_sec: int = 900,
-                 runner: Any = None) -> None:
-        """`runner` injects the subprocess call so tests never spawn nuclei."""
+                 runner: Any = None,
+                 scheme_probe: Any = None) -> None:
+        """`runner` injects the subprocess call so tests never spawn nuclei.
+        `scheme_probe` injects the http/https probe for the same reason."""
         self._binary = binary
         self.templates = templates if templates is not None else []
         self.timeout_sec = timeout_sec
         self._runner = runner or self._default_runner
+        self._scheme_probe = scheme_probe or self._probe_scheme
 
     # ---------- subprocess ----------
 
@@ -77,6 +106,20 @@ class VulnScanPlugin(SaberPlugin):
         for t in self.templates:
             argv += ["-t", t]
         return argv
+
+    def _probe_scheme(self, host: str, ips: list[str]) -> str:
+        """Pick a scheme by probing the wire: https if 443 accepts a TLS
+        handshake, else http if 80 accepts a TCP connect, else fall back to
+        https so a closed box still gets one honest attempt. `ips` come from
+        the scope gate, so every address is already verified in scope.
+        """
+        for ip in ips:
+            if _tls_ok(host, ip, 443, 3.0):
+                return "https"
+        for ip in ips:
+            if _tcp_ok(ip, 80, 3.0):
+                return "http"
+        return "https"
 
     # ---------- parsing ----------
 
@@ -126,8 +169,19 @@ class VulnScanPlugin(SaberPlugin):
                                    target=target, detail={"reason": decision.reason})
                 continue
 
-            # nuclei wants a URL; promote bare hosts to https://
-            url = target if "://" in target else f"https://{target}"
+            # nuclei wants a URL. Probe the wire to pick the scheme: https when
+            # 443 speaks TLS, else http when 80 answers, else https as a best
+            # effort. A bare host with no TLS was previously forced to https
+            # and silently returned zero findings.
+            if "://" in target:
+                url = target
+            else:
+                scheme = self._scheme_probe(decision.target, decision.resolved)
+                ctx.evidence.audit(actor="vulnscan", action="scheme.probe",
+                                   target=target,
+                                   detail={"scheme": scheme,
+                                           "resolved": decision.resolved})
+                url = f"{scheme}://{target}"
 
             if ctx.dry_run:
                 ctx.evidence.audit(actor="vulnscan", action="vulnscan.dry_run",

@@ -90,13 +90,29 @@ def test_vulnscan_records_findings_in_evidence(ctx: ModuleContext) -> None:
     assert any("Log4Shell" in t for t in titles)
 
 
-def test_vulnscan_promotes_bare_host_to_https(ctx: ModuleContext) -> None:
+def test_vulnscan_probes_scheme_for_bare_host_https(ctx: ModuleContext) -> None:
+    """A bare host whose 443 speaks TLS is scanned over https."""
     runner = StubRunner()
-    plugin = VulnScanPlugin(binary="fake-nuclei", runner=runner)
+    plugin = VulnScanPlugin(binary="fake-nuclei", runner=runner,
+                            scheme_probe=lambda host, ips: "https")
     plugin.run(["in-scope.test"], ctx)
-    assert "-u" in runner.calls[0]
     idx = runner.calls[0].index("-u")
     assert runner.calls[0][idx + 1] == "https://in-scope.test"
+
+
+def test_vulnscan_probes_scheme_for_bare_host_http(ctx: ModuleContext) -> None:
+    """A bare host with no TLS but an open 80 is scanned over http, not the
+    old hard-coded https that silently returned zero findings."""
+    runner = StubRunner()
+    plugin = VulnScanPlugin(binary="fake-nuclei", runner=runner,
+                            scheme_probe=lambda host, ips: "http")
+    plugin.run(["in-scope.test"], ctx)
+    idx = runner.calls[0].index("-u")
+    assert runner.calls[0][idx + 1] == "http://in-scope.test"
+    # the probe result is recorded for the audit trail
+    actions = [r[0] for r in
+               ctx.evidence._conn.execute("SELECT action FROM audit_log")]
+    assert "scheme.probe" in actions
 
 
 def test_vulnscan_keeps_existing_scheme(ctx: ModuleContext) -> None:
