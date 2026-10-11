@@ -2,18 +2,28 @@
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 
 import typer
 
 from .. import __version__
-from ..core import EvidenceStore, Scope, ScopeGate, load_config
+from ..core import (EvidenceStore, ModuleContext, Scope, ScopeGate, load_config,
+                    registry)
 
 app = typer.Typer(
     name="saber",
     help="Saber — active pentesting orchestration toolkit. AUTHORIZED USE ONLY.",
     no_args_is_help=True,
 )
+
+_MODULES = ["saber.plugins.recon"]  # phase 1: recon only
+
+
+def _load_modules() -> None:
+    """Import plugin modules so they register themselves."""
+    for mod in _MODULES:
+        importlib.import_module(mod)
 
 
 @app.command()
@@ -60,13 +70,17 @@ def scan(
     targets: list[str] = typer.Argument(..., help="Targets to test"),
     scope_file: Path = typer.Option(Path("scope.yaml"), help="Engagement scope file"),
     config_file: Path = typer.Option(Path("saber.yaml"), help="Config file (optional)"),
+    modules: str = typer.Option("recon", help="Comma-separated module names to run"),
     dry_run: bool = typer.Option(False, help="Report actions without sending traffic"),
     yes: bool = typer.Option(False, help="Auto-confirm every exploit this session (SOFT guardrail)"),
 ) -> None:
-    """Run active modules against targets. (Modules land in later phases.)"""
+    """Run active modules against targets (scope-gated)."""
+    _load_modules()
     gate = ScopeGate(Scope.from_file(scope_file))
     cfg = load_config(config_file) if config_file.exists() else load_config()
     store = EvidenceStore(Path("saber.db"), enabled=cfg.audit_enabled)
+    ctx = ModuleContext(scope=gate, evidence=store, config=cfg,
+                        dry_run=dry_run, yes_mode=yes or cfg.yes_mode)
 
     typer.echo(f"saber {__version__} — guardrail warnings:")
     for w in cfg.warnings():
@@ -85,7 +99,22 @@ def scan(
 
     store.audit(actor="cli", action="scan.start", target=",".join(allowed),
                 detail={"dry_run": dry_run, "yes": yes, "count": len(allowed)})
-    typer.echo(f"[i] {len(allowed)} target(s) in scope. No modules registered yet (phase 0).")
+
+    requested = [m.strip() for m in modules.split(",") if m.strip()]
+    unknown = [m for m in requested if not registry.get(m)]
+    if unknown:
+        typer.echo(f"[!] unknown module(s): {', '.join(unknown)}")
+        typer.echo(f"[i] available: {', '.join(registry.names())}")
+        raise typer.Exit(code=2)
+
+    for name in requested:
+        typer.echo(f"[+] running module: {name}")
+        out = registry.run(name, allowed, ctx)
+        for res in out.get("results", []):
+            typer.echo(f"    {res['target']}: ports={res.get('open_ports', [])}"
+                       f" services={res.get('services', {})}"
+                       f" subdomains={len(res.get('subdomains', []))}")
+    typer.echo(f"[+] done. {len(allowed)} target(s), {len(requested)} module(s).")
     store.close()
 
 
