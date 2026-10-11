@@ -1,0 +1,72 @@
+# Saber engagement configuration — copy to saber.yaml and edit.
+#
+# Every key below has a default; this file only exists so you can see them all
+# in one place. Sections you don't care about can be deleted entirely.
+#
+# Scope (which targets are legal to touch) lives in scope.yaml, NOT here.
+# The scope gate is hard and cannot be disabled — see README "Guardrail policy".
+
+guardrails:
+  # Blast radius. All of these are SOFT by operator decision: they warn at
+  # startup and never block. Whitelist the CVEs you intend to exploit so an
+  # accidental module against something out of plan is visible in the log.
+  blast_radius:
+    enabled: true
+    whitelisted_cves: []
+    max_sessions: 5
+    session_timeout_sec: 1800
+
+  # Exploit confirmation. require_confirm prompts before each exploit launch;
+  # yes_mode answers "yes" to everything (equivalent to --yes on the CLI).
+  exploit:
+    require_confirm: true
+    yes_mode: false
+    # dry_run_default flips `saber scan` to record intent only, no traffic.
+    dry_run_default: true
+
+  audit_log:
+    enabled: true
+    # Hash every artifact blob (sha256) so findings are verifiable later.
+    hash_artifacts: true
+
+modules:
+  # --- LLM triage (phase 4) ---------------------------------------------
+  # Passive: ranks findings already in saber.db by real exploitability.
+  # Endpoint defaults to a LOCAL model server so engagement data does not
+  # leave the box. Pointing it at a hosted API is exfiltration — the endpoint
+  # used is recorded in the audit log on every run.
+  triage:
+    llm_base_url: "http://127.0.0.1:1234/v1"
+    llm_model: local
+    # NAME of the env var holding the key — never the key itself.
+    llm_api_key_env: SABER_LLM_API_KEY
+    llm_timeout_sec: 60
+    llm_max_tokens: 2048
+
+  # --- Exploit (phase 3) -------------------------------------------------
+  # Drives msfrpcd running in WSL2. WSL2 forwards 127.0.0.1 to Windows
+  # automatically, so the default below needs no editing on the Windows side.
+  exploit:
+    msfrpc_host: 127.0.0.1
+    msfrpc_port: 55552
+    msfrpc_ssl: true
+    msfrpc_password: msf
+
+    # Which modules to run. RHOSTS is set per target from the scope gate —
+    # do NOT hardcode it here, it would be overwritten anyway.
+    exploit_specs: []
+      # - type: auxiliary
+      #   name: auxiliary/scanner/portscan/tcp
+      #   options:
+      #     PORTS: "22,80,443"
+      #     THREADS: 10
+      # - type: exploit
+      #   name: exploit/multi/handler
+      #   payload: cmd/unix/reverse_python
+      #   options:
+      #     LHOST: 10.10.14.5
+
+    # Shell commands run inside every opened session, in order.
+    post_commands:
+      - id
+      - uname -a

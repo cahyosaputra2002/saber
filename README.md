@@ -64,6 +64,11 @@ python -m saber report --scope-file scope.yaml --outdir reports
 python -m saber scan 10.10.14.1 --scope-file scope.yaml --config-file saber.yaml --modules exploit
 ```
 
+Full reference — every command, every option, every module's risk level and
+dependencies — in [`docs/reference.md`](docs/reference.md). Copy
+[`config/saber.yaml.example`](config/saber.yaml.example) to `saber.yaml` to
+see every config key with comments.
+
 ### LLM triage (phase 4)
 
 `triage` reads findings already recorded in `saber.db`, asks the configured
