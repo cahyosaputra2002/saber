@@ -197,4 +197,50 @@ class ScopeGate:
         return ScopeDecision(target=target, resolved=addresses, allowed=True, reason="in scope")
 
     def _host_matches_any(self, host: str, entries: list[str]) -> bool:
-        return any(self._host_matches_domain(host, e) for e in entries if not self._is_ip_or_cidr(e))
+        return any(self._host_matches_domain(host, e) for e in entries
+                   if not self._is_ip_or_cidr(e))
+
+    # ---------- expansion ----------
+
+    @staticmethod
+    def expand_targets(targets: list[str]) -> list[str]:
+        """Expand CIDR entries into their individual host addresses.
+
+        A bare CIDR like 10.10.14.0/24 is only a scope *pattern*: `check()`
+        resolves its network address and would scan 10.10.14.0 alone. Callers
+        that want every host in the range must expand first. Anything that is
+        not a real network (URLs, hostnames, bare IPs, malformed prefixes such
+        as 10.10.14.0/999) passes through unchanged and is left for the
+        scope gate to judge.
+        """
+        expanded: list[str] = []
+        for t in targets:
+            s = t.strip()
+            if ScopeGate._looks_like_cidr(s):
+                try:
+                    net = ipaddress.ip_network(s, strict=False)
+                except ValueError:
+                    continue
+                # net.hosts() excludes network and broadcast on IPv4.
+                expanded.extend(str(h) for h in net.hosts())
+            else:
+                expanded.append(s)
+        return expanded
+
+    @staticmethod
+    def _looks_like_cidr(target: str) -> bool:
+        """True only for a real CIDR (IP/prefix). Rejects URLs like
+        http://x.test:8080, which contain a slash but is not a network, and
+        bare IPs, which need no expansion."""
+        if "/" not in target:
+            return False
+        host, _, prefix = target.rpartition("/")
+        # A valid CIDR has an all-digit prefix of sane size. This keeps
+        # "host/path" and "1.2.3.4/abc" out while accepting "1.2.3.0/24".
+        if not prefix.isdigit():
+            return False
+        try:
+            ipaddress.ip_network(target, strict=False)
+            return True
+        except ValueError:
+            return False

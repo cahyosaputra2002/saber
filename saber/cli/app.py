@@ -87,6 +87,9 @@ def scan(
     for w in cfg.warnings():
         typer.echo(f"  [!] {w}")
 
+    # Expand CIDR targets into individual hosts first, so scanning
+    # 10.10.14.0/24 hits every box, not just the network address.
+    targets = ScopeGate.expand_targets(targets)
     allowed: list[str] = []
     for t in targets:
         d = gate.check(t)

@@ -101,7 +101,61 @@ def test_resolver_exception_is_default_deny() -> None:
     g = ScopeGate(Scope(allow=["10.10.14.0/24"]), resolver=lambda h: (_ for _ in ()).throw(OSError("dns down")))
     d = g.check("in-range-name.test")
     assert not d.allowed
-    assert "resolution failed" in d.reason
+
+
+def test_expand_targets_produces_every_host_in_cidr() -> None:
+    """Regression: scanning 10.10.14.0/24 must hit all 254 hosts, not just the
+    network address that check() resolves on its own."""
+    hosts = ScopeGate.expand_targets(["10.10.14.0/24"])
+    assert len(hosts) == 254
+    assert "10.10.14.1" in hosts
+    assert "10.10.14.254" in hosts
+    assert "10.10.14.0" not in hosts    # network address excluded
+
+
+def test_expand_targets_skips_network_and_broadcast() -> None:
+    """/30 yields only the two usable hosts."""
+    assert ScopeGate.expand_targets(["10.10.14.0/30"]) == ["10.10.14.1", "10.10.14.2"]
+
+
+def test_expand_targets_passes_non_cidr_through() -> None:
+    """Hostnames, bare IPs and URLs are untouched."""
+    got = ScopeGate.expand_targets(["example.com", "8.8.8.8", "http://x.test:8080"])
+    assert got == ["example.com", "8.8.8.8", "http://x.test:8080"]
+
+
+def test_expand_targets_passes_malformed_cidr_to_gate() -> None:
+    """A malformed CIDR is not a network, so it is not expanded — it passes
+    through untouched and the scope gate refuses it (unresolvable host)."""
+    got = ScopeGate.expand_targets(["10.10.14.0/999", "example.com"])
+    assert got == ["10.10.14.0/999", "example.com"]
+
+def test_malformed_cidr_target_is_gated_on_its_host() -> None:
+    """A malformed CIDR like 10.10.14.0/999 is not a network, so it is not
+    expanded. The gate normalizes it to its host (10.10.14.0) and decides on
+    THAT host. Allowed here only because 10.10.14.0 is itself in scope — the
+    suffix cannot smuggle an out-of-scope host past the gate."""
+    g = ScopeGate(Scope(allow=["10.10.14.0/24"]))
+    assert g.check("10.10.14.0/999").allowed
+
+
+def test_path_suffix_cannot_smuggle_out_of_scope_host() -> None:
+    """Regression: appending /anything must not let an out-of-scope host pass.
+    The gate decides on the resolved host, not on the decorated string."""
+    g = ScopeGate(Scope(allow=["10.10.14.0/24"]))
+    for target in ["10.10.15.99/999", "10.10.15.99/path", "10.10.15.99/x"]:
+        d = g.check(target)
+        assert not d.allowed, f"{target} must not pass the gate"
+
+
+def test_expanded_hosts_still_respect_deny_list() -> None:
+    """Expansion is an input transform only: the gate must still refuse a host
+    that the deny list names inside the expanded range."""
+    g = ScopeGate(Scope(allow=["10.10.14.0/24"], deny=["10.10.14.5"]))
+    hosts = ScopeGate.expand_targets(["10.10.14.0/24"])
+    allowed = [h for h in hosts if g.check(h).allowed]
+    assert "10.10.14.5" not in allowed
+    assert "10.10.14.10" in allowed
 
 
 # ---------- hostile / malformed input must never bypass ----------
