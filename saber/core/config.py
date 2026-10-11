@@ -33,10 +33,16 @@ DEFAULT_CONFIG = {
     "modules": {
         "recon": {"rate_limit_per_sec": 10},
         "scan": {"nuclei_templates": "default"},
+        "triage": {
+            "llm_base_url": "http://127.0.0.1:1234/v1",
+            "llm_model": "local",
+            "llm_api_key_env": "SABER_LLM_API_KEY",
+            "llm_timeout_sec": 60,
+            "llm_max_tokens": 2048,
+        },
         "exploit": {"msfrpc_uri": "http://127.0.0.1:55552"},
     },
 }
-
 
 @dataclass
 class GuardrailConfig:
@@ -50,6 +56,11 @@ class GuardrailConfig:
     audit_enabled: bool = True
     hash_artifacts: bool = True
     msfrpc_uri: str = "http://127.0.0.1:55552"
+    llm_base_url: str = "http://127.0.0.1:1234/v1"
+    llm_model: str = "local"
+    llm_api_key_env: str = "SABER_LLM_API_KEY"
+    llm_timeout_sec: int = 60
+    llm_max_tokens: int = 2048
 
     def warnings(self) -> list[str]:
         """Soft warnings shown at startup. Empty when all defaults are kept."""
@@ -82,6 +93,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     ex = g.get("exploit") or {}
     al = g.get("audit_log") or {}
     mods = (data or {}).get("modules") or {}
+    triage_mod = mods.get("triage") or {}
     exploit_mod = mods.get("exploit") or {}
 
     return GuardrailConfig(
@@ -94,5 +106,10 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         dry_run_default=bool(ex.get("dry_run_default", DEFAULT_CONFIG["guardrails"]["exploit"]["dry_run_default"])),
         audit_enabled=bool(al.get("enabled", DEFAULT_CONFIG["guardrails"]["audit_log"]["enabled"])),
         hash_artifacts=bool(al.get("hash_artifacts", DEFAULT_CONFIG["guardrails"]["audit_log"]["hash_artifacts"])),
+        llm_base_url=str(triage_mod.get("llm_base_url", DEFAULT_CONFIG["modules"]["triage"]["llm_base_url"])),
+        llm_model=str(triage_mod.get("llm_model", DEFAULT_CONFIG["modules"]["triage"]["llm_model"])),
+        llm_api_key_env=str(triage_mod.get("llm_api_key_env", DEFAULT_CONFIG["modules"]["triage"]["llm_api_key_env"])),
+        llm_timeout_sec=int(triage_mod.get("llm_timeout_sec", DEFAULT_CONFIG["modules"]["triage"]["llm_timeout_sec"])),
+        llm_max_tokens=int(triage_mod.get("llm_max_tokens", DEFAULT_CONFIG["modules"]["triage"]["llm_max_tokens"])),
         msfrpc_uri=str(exploit_mod.get("msfrpc_uri", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_uri"])),
     )

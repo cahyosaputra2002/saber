@@ -3,8 +3,8 @@ from .config import GuardrailConfig, load_config
 from .evidence import EvidenceStore, Finding
 from .plugin import SaberPlugin, ModuleContext
 from .net import NetworkProvider, RealNetwork
-from .msf import MsfClient, MsfError, MsfProvider
-from .registry import PluginRegistry, registry
+from .llm import LlmProvider, LlmError, HttpLlmClient, StaticLlmClient
+from .report import build_report, render_markdown, render_json, write_report
 
 __all__ = [
     "Scope", "ScopeGate", "ScopeDecision",
@@ -13,5 +13,6 @@ __all__ = [
     "SaberPlugin", "ModuleContext",
     "NetworkProvider", "RealNetwork",
     "MsfClient", "MsfError", "MsfProvider",
-    "PluginRegistry", "registry",
+    "LlmProvider", "LlmError", "HttpLlmClient", "StaticLlmClient",
+    "build_report", "render_markdown", "render_json", "write_report",
 ]

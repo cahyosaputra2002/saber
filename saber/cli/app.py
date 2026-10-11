@@ -8,8 +8,8 @@ from pathlib import Path
 import typer
 
 from .. import __version__
-from ..core import (EvidenceStore, ModuleContext, Scope, ScopeGate, load_config,
-                    registry)
+from ..core import (EvidenceStore, ModuleContext, Scope, ScopeGate, load_config)
+from ..core.registry import registry
 
 app = typer.Typer(
     name="saber",
@@ -18,7 +18,7 @@ app = typer.Typer(
 )
 
 _MODULES = ["saber.plugins.recon", "saber.plugins.vulnscan",
-            "saber.plugins.exploit"]  # phase 1-3
+            "saber.plugins.exploit", "saber.plugins.triage"]  # phase 1-4
 
 
 def _load_modules() -> None:
@@ -127,6 +127,14 @@ def scan(
                 for f in res["findings"]:
                     typer.echo(f"      [{f['severity'].upper()}] {f['name']}"
                                f" ({f['template_id']}) @ {f['matched_at']}")
+            elif "ranked" in res:         # triage
+                ranked = res["ranked"]
+                typer.echo(f"    {res['target']}: {len(ranked)} ranked"
+                           f" [{res.get('source', '?')}]")
+                for row in ranked[:10]:
+                    typer.echo(f"      #{row['rank']} [{row['priority'].upper()}]"
+                               f" finding={row['finding_id']}"
+                               f" — {row['rationale']}")
             elif "job_id" in res:            # exploit
                 typer.echo(f"    {res['target']}: module={res['module']}"
                            f" job={res['job_id']}"
@@ -136,6 +144,37 @@ def scan(
             else:
                 typer.echo(f"    {res}")
     store.close()
+
+
+@app.command()
+def report(
+    scope_file: Path = typer.Option(Path("scope.yaml"), help="Engagement scope file"),
+    outdir: Path = typer.Option(Path("reports"), help="Directory to write report into"),
+    name: str = typer.Option("report", help="Output file stem (report.md / report.json)"),
+    db: Path = typer.Option(Path("saber.db"), help="Evidence database"),
+) -> None:
+    """Generate the engagement report (Markdown + JSON) from recorded evidence."""
+    from ..core.report import build_report, render_json, render_markdown, write_report
+
+    if not db.exists():
+        typer.echo(f"[!] evidence database not found: {db} — run `saber scan` first")
+        raise typer.Exit(code=2)
+
+    store = EvidenceStore(db)
+    scope = Scope.from_file(scope_file) if scope_file.exists() else None
+    rep = build_report(store, scope=scope,
+                       meta={"tool": "saber", "version": __version__,
+                             "database": str(db)})
+    store.close()
+
+    paths = write_report(rep, outdir, name)
+    typer.echo(f"[+] wrote {paths['markdown']}")
+    typer.echo(f"[+] wrote {paths['json']}")
+    typer.echo(f"[i] {rep['summary']['findings']} finding(s) across"
+               f" {rep['summary']['targets']} target(s)")
+
+    # stdout preview so an operator sees the headline without opening the file.
+    typer.echo("\n" + render_markdown(rep).split("## Engagement scope")[0].rstrip())
 
 
 if __name__ == "__main__":
