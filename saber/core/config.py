@@ -43,6 +43,34 @@ DEFAULT_CONFIG = {
         "exploit": {"msfrpc_host": "127.0.0.1", "msfrpc_port": 55552,
                     "msfrpc_ssl": True, "msfrpc_password": "msf",
                     "exploit_specs": [], "post_commands": []},
+
+        # --- tool integrations ------------------------------------------------
+        # Every tool plugin resolves its binary as:
+        #   binary arg -> <TOOL>_BINARY env -> ./tools/<bundled> -> PATH.
+        # `binary: null` means "auto-resolve"; set it to pin a path.
+        "nmap": {"binary": None, "extra_args": [], "timeout_sec": 900,
+                 "rate": 0},          # 0 = no --max-rate limit
+        "nikto": {"binary": None, "tuning": "x", "timeout_sec": 900},
+        "gobuster": {"binary": None, "wordlist": "", "threads": 10,
+                     "timeout_sec": 600, "modes": ["dir"]},
+        "webexplore": {"max_depth": 2, "max_pages": 50, "timeout_sec": 15},
+        "xray": {"binary": None, "plugins": "", "timeout_sec": 1200},
+        "ghrecon": {"token_env": "SABER_GITHUB_TOKEN", "timeout_sec": 30,
+                    "max_pages": 5},   # NAME of the env var, never the token
+        "sqlmap": {"binary": None, "level": 1, "risk": 1,
+                   "timeout_sec": 1200, "tamper": ""},
+        "capture": {"binary": None, "interface": "", "duration_sec": 60,
+                    "filter": "", "outdir": "captures"},
+        "mimikatz": {"binary": None, "mode": "msf",
+                     "commands": ["sekurlsa::logonPasswords"]},
+        "burp": {"api_url": "http://127.0.0.1:1337",
+                 "api_key_env": "SABER_BURP_API_KEY",  # env var NAME
+                 "timeout_sec": 60, "scan_timeout_sec": 1800},
+        "routeros": {"username": "admin",   # read-only account, see plugin docs
+                     "password": "",        # never echoed in logs or evidence
+                     "port": 8729,          # 8729 api-ssl | 8728 plaintext
+                     "plaintext": False,    # true → 8728, credentials in clear text
+                     "timeout_sec": 15},
     },
 }
 
@@ -68,6 +96,52 @@ class GuardrailConfig:
     llm_max_tokens: int = 2048
     exploit_specs: list = field(default_factory=list)
     post_commands: list = field(default_factory=list)
+    # --- tool integrations (phases 6+) ----------------------------------
+    # Mirror of DEFAULT_CONFIG["modules"]; load_config maps yaml into these.
+    nmap_binary: str | None = None
+    nmap_extra_args: list = field(default_factory=list)
+    nmap_timeout_sec: int = 900
+    nmap_rate: int = 0
+    nikto_binary: str | None = None
+    nikto_tuning: str = "x"
+    nikto_timeout_sec: int = 900
+    gobuster_binary: str | None = None
+    gobuster_wordlist: str = ""
+    gobuster_threads: int = 10
+    gobuster_timeout_sec: int = 600
+    gobuster_modes: list = field(default_factory=lambda: ["dir"])
+    webexplore_max_depth: int = 2
+    webexplore_max_pages: int = 50
+    webexplore_timeout_sec: int = 15
+    xray_binary: str | None = None
+    xray_plugins: str = ""
+    xray_timeout_sec: int = 1200
+    ghrecon_token_env: str = "SABER_GITHUB_TOKEN"
+    ghrecon_timeout_sec: int = 30
+    ghrecon_max_pages: int = 5
+    sqlmap_binary: str | None = None
+    sqlmap_level: int = 1
+    sqlmap_risk: int = 1
+    sqlmap_timeout_sec: int = 1200
+    sqlmap_tamper: str = ""
+    capture_binary: str | None = None
+    capture_interface: str = ""
+    capture_duration_sec: int = 60
+    capture_filter: str = ""
+    capture_outdir: str = "captures"
+    mimikatz_binary: str | None = None
+    mimikatz_mode: str = "msf"
+    mimikatz_commands: list = field(default_factory=lambda: ["sekurlsa::logonPasswords"])
+    burp_api_url: str = "http://127.0.0.1:1337"
+    burp_api_key_env: str = "SABER_BURP_API_KEY"
+    burp_timeout_sec: int = 60
+    burp_scan_timeout_sec: int = 1800
+    # --- RouterOS audit (sara-style, read-only) ---------------------------
+    routeros_username: str = "admin"
+    routeros_password: str = ""      # login only; never logged or recorded
+    routeros_port: int = 8729        # 8729 api-ssl | 8728 plaintext
+    routeros_plaintext: bool = False
+    routeros_timeout_sec: int = 15
 
     def warnings(self) -> list[str]:
         """Soft warnings shown at startup. Empty when all defaults are kept."""
@@ -102,6 +176,17 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     mods = (data or {}).get("modules") or {}
     triage_mod = mods.get("triage") or {}
     exploit_mod = mods.get("exploit") or {}
+    nmap_mod = mods.get("nmap") or {}
+    nikto_mod = mods.get("nikto") or {}
+    gobuster_mod = mods.get("gobuster") or {}
+    webexplore_mod = mods.get("webexplore") or {}
+    xray_mod = mods.get("xray") or {}
+    ghrecon_mod = mods.get("ghrecon") or {}
+    sqlmap_mod = mods.get("sqlmap") or {}
+    capture_mod = mods.get("capture") or {}
+    mimikatz_mod = mods.get("mimikatz") or {}
+    burp_mod = mods.get("burp") or {}
+    routeros_mod = mods.get("routeros") or {}
 
     return GuardrailConfig(
         enabled=bool(br.get("enabled", DEFAULT_CONFIG["guardrails"]["blast_radius"]["enabled"])),
@@ -124,4 +209,47 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         msfrpc_password=str(exploit_mod.get("msfrpc_password", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_password"])),
         exploit_specs=list(exploit_mod.get("exploit_specs", DEFAULT_CONFIG["modules"]["exploit"]["exploit_specs"])),
         post_commands=list(exploit_mod.get("post_commands", DEFAULT_CONFIG["modules"]["exploit"]["post_commands"])),
+        nmap_binary=nmap_mod.get("binary", DEFAULT_CONFIG["modules"]["nmap"]["binary"]),
+        nmap_extra_args=list(nmap_mod.get("extra_args", DEFAULT_CONFIG["modules"]["nmap"]["extra_args"])),
+        nmap_timeout_sec=int(nmap_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["nmap"]["timeout_sec"])),
+        nmap_rate=int(nmap_mod.get("rate", DEFAULT_CONFIG["modules"]["nmap"]["rate"])),
+        nikto_binary=nikto_mod.get("binary", DEFAULT_CONFIG["modules"]["nikto"]["binary"]),
+        nikto_tuning=str(nikto_mod.get("tuning", DEFAULT_CONFIG["modules"]["nikto"]["tuning"])),
+        nikto_timeout_sec=int(nikto_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["nikto"]["timeout_sec"])),
+        gobuster_binary=gobuster_mod.get("binary", DEFAULT_CONFIG["modules"]["gobuster"]["binary"]),
+        gobuster_wordlist=str(gobuster_mod.get("wordlist", DEFAULT_CONFIG["modules"]["gobuster"]["wordlist"])),
+        gobuster_threads=int(gobuster_mod.get("threads", DEFAULT_CONFIG["modules"]["gobuster"]["threads"])),
+        gobuster_timeout_sec=int(gobuster_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["gobuster"]["timeout_sec"])),
+        gobuster_modes=list(gobuster_mod.get("modes", DEFAULT_CONFIG["modules"]["gobuster"]["modes"])),
+        webexplore_max_depth=int(webexplore_mod.get("max_depth", DEFAULT_CONFIG["modules"]["webexplore"]["max_depth"])),
+        webexplore_max_pages=int(webexplore_mod.get("max_pages", DEFAULT_CONFIG["modules"]["webexplore"]["max_pages"])),
+        webexplore_timeout_sec=int(webexplore_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["webexplore"]["timeout_sec"])),
+        xray_binary=xray_mod.get("binary", DEFAULT_CONFIG["modules"]["xray"]["binary"]),
+        xray_plugins=str(xray_mod.get("plugins", DEFAULT_CONFIG["modules"]["xray"]["plugins"])),
+        xray_timeout_sec=int(xray_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["xray"]["timeout_sec"])),
+        ghrecon_token_env=str(ghrecon_mod.get("token_env", DEFAULT_CONFIG["modules"]["ghrecon"]["token_env"])),
+        ghrecon_timeout_sec=int(ghrecon_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["ghrecon"]["timeout_sec"])),
+        ghrecon_max_pages=int(ghrecon_mod.get("max_pages", DEFAULT_CONFIG["modules"]["ghrecon"]["max_pages"])),
+        sqlmap_binary=sqlmap_mod.get("binary", DEFAULT_CONFIG["modules"]["sqlmap"]["binary"]),
+        sqlmap_level=int(sqlmap_mod.get("level", DEFAULT_CONFIG["modules"]["sqlmap"]["level"])),
+        sqlmap_risk=int(sqlmap_mod.get("risk", DEFAULT_CONFIG["modules"]["sqlmap"]["risk"])),
+        sqlmap_timeout_sec=int(sqlmap_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["sqlmap"]["timeout_sec"])),
+        sqlmap_tamper=str(sqlmap_mod.get("tamper", DEFAULT_CONFIG["modules"]["sqlmap"]["tamper"])),
+        capture_binary=capture_mod.get("binary", DEFAULT_CONFIG["modules"]["capture"]["binary"]),
+        capture_interface=str(capture_mod.get("interface", DEFAULT_CONFIG["modules"]["capture"]["interface"])),
+        capture_duration_sec=int(capture_mod.get("duration_sec", DEFAULT_CONFIG["modules"]["capture"]["duration_sec"])),
+        capture_filter=str(capture_mod.get("filter", DEFAULT_CONFIG["modules"]["capture"]["filter"])),
+        capture_outdir=str(capture_mod.get("outdir", DEFAULT_CONFIG["modules"]["capture"]["outdir"])),
+        mimikatz_binary=mimikatz_mod.get("binary", DEFAULT_CONFIG["modules"]["mimikatz"]["binary"]),
+        mimikatz_mode=str(mimikatz_mod.get("mode", DEFAULT_CONFIG["modules"]["mimikatz"]["mode"])),
+        mimikatz_commands=list(mimikatz_mod.get("commands", DEFAULT_CONFIG["modules"]["mimikatz"]["commands"])),
+        burp_api_url=str(burp_mod.get("api_url", DEFAULT_CONFIG["modules"]["burp"]["api_url"])),
+        burp_api_key_env=str(burp_mod.get("api_key_env", DEFAULT_CONFIG["modules"]["burp"]["api_key_env"])),
+        burp_timeout_sec=int(burp_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["burp"]["timeout_sec"])),
+        burp_scan_timeout_sec=int(burp_mod.get("scan_timeout_sec", DEFAULT_CONFIG["modules"]["burp"]["scan_timeout_sec"])),
+        routeros_username=str(routeros_mod.get("username", DEFAULT_CONFIG["modules"]["routeros"]["username"])),
+        routeros_password=str(routeros_mod.get("password", DEFAULT_CONFIG["modules"]["routeros"]["password"])),
+        routeros_port=int(routeros_mod.get("port", DEFAULT_CONFIG["modules"]["routeros"]["port"])),
+        routeros_plaintext=bool(routeros_mod.get("plaintext", DEFAULT_CONFIG["modules"]["routeros"]["plaintext"])),
+        routeros_timeout_sec=int(routeros_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["routeros"]["timeout_sec"])),
     )

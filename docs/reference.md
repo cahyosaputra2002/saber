@@ -55,8 +55,10 @@ python -m saber scan 10.10.14.1 --scope-file scope.yaml [opsi]
 | `--dry-run` / `--no-dry-run` | `no-dry-run` | Catat intent tanpa kirim traffic |
 | `--yes` / `--no-yes` | `no-yes` | Auto-confirm setiap exploit (guardrail SOFT) |
 
-Setiap modul punya `risk_level`: `passive` (recon, triage), `active` (vulnscan),
-`exploit`. Hasil direkam ke `saber.db` (audit log append-only + sha256 hash).
+Setiap modul punya `risk_level`: `passive` (recon, triage, ghrecon), `active`
+(vulnscan, nmap, nikto, gobuster, webexplore, xray, capture, burp, routeros), `exploit`
+(exploit, sqlmap, mimikatz). Hasil direkam ke `saber.db` (audit log append-only
++ sha256 hash).
 
 ### `report` — hasilkan laporan engagement
 
@@ -77,6 +79,17 @@ ada — jalankan `scan` dulu.
 | `vulnscan` | active | Scan vulnerability lewat template nuclei | binary `nuclei` (lihat README) |
 | `triage` | passive | Ranking findings via LLM berdasar exploitability nyata | optional: LLM endpoint |
 | `exploit` | exploit | Orkestrasi Metasploit: launch module, collect session, post-ex | `msfrpcd` di WSL2 |
+| `nmap` | active | Port scan TCP + service detection, parse XML output | `nmap` (`tools/fetch_tools.py`) |
+| `nikto` | active | Web server vulnerability scanner (Perl) | `perl` + `tools/nikto` |
+| `gobuster` | active | Brute-force direktori/file/dns/vhost | `gobuster` + wordlist |
+| `webexplore` | active | Crawl site: endpoint, form, parameter sensitif, fingerprint | tidak ada |
+| `xray` | active | Passive-active webscan chaitin/xray | `tools/xray/xray_windows_amd64.exe` |
+| `ghrecon` | passive | OSINT repo GitHub org target (leak, repo sensitif) | optional: `SABER_GITHUB_TOKEN` |
+| `sqlmap` | exploit | Deteksi + eksploitasi SQL injection | `tools/sqlmap/sqlmap.py` |
+| `capture` | active | Rekam pcap per target (tshark) + sha256 chain of custody | `tshark` + Npcap + admin |
+| `mimikatz` | exploit | Post-ex: ekstrak kredensial LSASS (direct atau via session MSF) | `mimikatz.exe` (manual) |
+| `burp` | active | Scan via Burp Suite Pro REST API (launch + poll + issues) | Burp Pro berjalan + API key |
+| `routeros` | active | Audit konfigurasi MikroTik RouterOS (read-only, sara-style) | akun RouterOS + `ip service` api-ssl |
 
 ### `recon`
 
@@ -98,15 +111,24 @@ python -m saber scan 10.10.14.1 --modules vulnscan
 ### `triage`
 
 Passive — tidak ada traffic ke target. Baca findings yang **sudah ada** di
-`saber.db`, minta model ranking, tulis rank + rationale. Fallback deterministik
-kalau model unreachable atau outputnya tidak valid.
+`saber.db`, skor exploitability tiap finding (deterministik, offline), minta
+model ranking, tulis rank + rationale. Fallback deterministik kalau model
+unreachable atau outputnya tidak valid.
+
+Skor exploitability membaca evidence yang ada: bukti terkonfirmasi (PoC/exploit
+yang berjalan, nuclei match live response) bobot tertinggi, lalu artefak PoC di
+evidence, match CVE known-exploited, dan exposure publik. Finding tanpa bukti
+dicap "inferred, not proven" (maks 0.60) — sesuai prinsip "PoC or it didn't
+happen". Untuk finding critical/high, rationale juga membawa attack-path
+narrative ("attacker does X → gets Y → reaches Z") yang hanya dirangkai dari
+fakta terekam; kalau <2 langkah jujur tersedia, tidak ada narrative.
 
 ```bash
 python -m saber scan 10.10.14.1 --modules vulnscan,triage
 ```
 
-Tanpa LLM endpoint, ranking jatuh ke urutan severity (info pengguna:
-`severity-based ranking (model unavailable)`).
+Tanpa LLM endpoint, ranking pakai urutan exploitability dulu, lalu severity
+(info pengguna: `deterministic ranking (model unavailable)`).
 
 ### `exploit`
 
@@ -120,9 +142,186 @@ python -m saber scan 10.10.14.1 --modules exploit --dry-run
 # baru yang nyata
 python -m saber scan 10.10.14.1 --modules exploit
 ```
-
 Plugin fail-fast: kalau daemon mati, return `{"error": "..."}` — bukan hang.
 `RHOSTS` diisi per-target dari scope gate; jangan hardcode di spec.
+
+### `nmap`
+
+Port scan cepat (`-F` top ports, `-sT -Pn`) dengan output XML di-parse jadi
+finding per host. Severity `medium` kalau service version terdeteksi (info
+leakage), `info` kalau hanya port terbuka.
+
+Target boleh URL atau `host:port`; plugin mengekstrak host + port (URL
+`http://h:8080` → `-p 8080`; bare host → `-F` top ports).
+
+```bash
+python -m saber scan 10.10.14.1 --modules nmap
+```
+
+### `nikto`
+
+Web server scanner: missing security headers, software outdated (dari Server
+banner), misconfiguration. Tuning default `x` (semua kategori), output JSON
+di-parse jadi finding.
+
+Butuh `perl` di PATH. Perl bawaan Git for Windows tidak punya `XML::Writer`
+(nikto butuh untuk semua format output) dan CPAN client-nya rusak, jadi
+`fetch_tools.py` mem-vendoring `tools/perl-lib/XML/Writer.pm` dan plugin
+menambahkannya ke `@INC` otomatis.
+
+Plugin juga menjalankan nikto dari `tools/nikto/program` (satu-satunya cara
+config discovery bekerja tanpa env var) dan materialisasi `nikto.conf` dari
+`nikto.conf.default` pada run pertama.
+
+```bash
+python -m saber scan 10.10.14.1 --modules nikto
+```
+
+### `gobuster`
+
+Brute-force direktori. **Wordlist wajib** — set `modules.gobuster.wordlist`;
+tanpa itu modul return error, bukan jalan kosong. Mode: `dir` (default),
+`dns`, `vhost` — bisa kombinasi via `modules.gobuster.modes`.
+
+Setiap path yang ketemu jadi finding (`info`); path sensitif (`admin`,
+`backup`, `config`, `.git`, `.env`, `password`, `secret`, ...) yang return
+200 jadi `low`. gobuster >= 3.8 mencetak path tanpa leading slash; plugin
+menormalisasi.
+
+```bash
+python -m saber scan http://10.10.14.1 --modules gobuster
+```
+
+### `webexplore`
+
+Crawler pure-python: BFS link, form, parameter sensitif, komentar HTML,
+robots/sitemap, fingerprint header, directory listing. Tidak butuh binary.
+Batasi dengan `webexplore_max_depth` / `webexplore_max_pages`.
+
+```bash
+python -m saber scan 10.10.14.1 --modules webexplore
+```
+
+### `xray`
+
+chaitin/xray webscan: 819 PoC (XSS, SQLi, SSRF, XXE, path traversal, CRLF,
+upload, cmd injection, brute-force, dirscan). Output JSONL di-parse;
+severity xray dipetakan langsung. Kosongkan `xray_plugins` untuk pakai
+plugin default xray.
+
+xray butuh config di samping binary-nya; plugin menjalankannya dari
+`tools/xray/` (config di-generate otomatis pada run pertama — tidak
+mengotori cwd).
+
+```bash
+python -m saber scan 10.10.14.1 --modules xray
+```
+
+### `ghrecon`
+
+Passive OSINT — baca GitHub API untuk org target: daftar repo, repo dengan nama
+sensitif, kemungkinan referensi credential di kode, kontak publik org. Target
+harus berupa **owner GitHub** (`github.com/acme` atau `acme`), bukan hostname.
+Tanpa `SABER_GITHUB_TOKEN` modul jalan anonim (rate limit 60/jam) dan code
+search di-skip.
+
+```bash
+python -m saber scan github.com/acme --modules ghrecon
+```
+
+### `sqlmap`
+
+Exploit: konfirmasi + eksploitasi SQL injection (`--batch`, jadi tidak pernah
+prompt). Injection point jadi finding `critical` dengan payload + DBMS;
+fingerprint DBMS jadi finding `info`. Bisa dump data — tetap pakai
+`require_confirm`.
+
+```bash
+python -m saber scan 10.10.14.1 --modules sqlmap --dry-run  # lihat dulu
+python -m saber scan 10.10.14.1 --modules sqlmap
+```
+
+### `capture`
+
+Rekam pcap per target selama `capture_duration_sec` detik, hash sha256 untuk
+chain of custody. Hanya metadata (path + hash + size) yang masuk evidence —
+isi paket tidak pernah masuk DB. Butuh Npcap + admin di Windows.
+
+```bash
+python -m saber scan 10.10.14.1 --modules capture
+```
+
+### `mimikatz`
+
+Exploit: post-exploitation credential extraction dari LSASS. Dua mode:
+`mimikatz_mode: msf` (jalankan `sekurlsa::logonPasswords` di session MSF yang
+sudah terbuka) atau `direct` (jalankan binary lokal, butuh admin). **Semua
+nilai secret di-redact** — evidence hanya mencatat jenis kredensial.
+Binary tidak otomatis di-download (Defender mengkarantina archivenya); taruh
+sendiri dan set `mimikatz_binary`.
+
+```bash
+python -m saber scan 10.10.14.1 --modules mimikatz --dry-run
+```
+
+### `burp`
+
+Drive Burp Suite Professional REST API: health-check dulu (fail-fast kalau
+daemon mati atau key ditolak), launch scan, poll status, tarik issues. Deteksi
+versi API otomatis (v0.1 atau v2). Scan timeout menghasilkan partial result.
+Token dari `SABER_BURP_API_KEY`.
+
+```bash
+python -m saber scan 10.10.14.1 --modules burp
+```
+
+### `routeros`
+
+Audit konfigurasi MikroTik RouterOS lewat RouterOS API — port 8729 (api-ssl)
+default, atau 8728 plaintext kalau port itu diberi eksplisit di target
+(`10.10.14.1:8728`). **Read-only**: hanya `/login` dan `/<menu>/print` yang
+dikirim — tidak ada command write, tidak ada reboot. 13 check gaya sara:
+service cleartext (telnet/ftp/www/api), service tanpa address restriction,
+user tanpa restriction / nama default, mac-winbox `all`, neighbor discovery
+`all`, SSH strong-crypto off, SMB, UPnP, SNMP community `public` /
+write-access, DNS allow-remote-requests, minimum password length.
+
+Kredensial dari section `modules.routeros` di config (`username`, `password`,
+`port`, `plaintext`, `timeout_sec`). Password cuma dipakai untuk handshake
+login (MD5 challenge-response di 6.x, plain di 6.43+) dan **tidak pernah**
+di-log atau direkam ke evidence store — audit log cuma menulis `"withheld"`.
+Login gagal, koneksi ditolak, TLS handshake gagal, dan reply malform semuanya
+jadi audit-log entry (`routeros.login_failed` / `routeros.connect_failed` /
+`routeros.protocol_error`), bukan exception yang mematikan run.
+
+```bash
+python -m saber scan 10.10.14.1 --modules routeros --dry-run   # lihat menu yang dibaca
+python -m saber scan 10.10.14.1 --modules routeros
+```
+
+## Bentuk target yang diterima
+
+Scope gate (dan semua modul) menerima bentuk berikut:
+
+| Bentuk | Contoh | Catatan |
+|---|---|---|
+| IP | `10.10.14.1` | mesin tunggal |
+| IP + port | `10.10.14.1:8080` | hanya port itu (nmap, nikto, webexplore, xray) |
+| URL | `http://10.10.14.1` | scheme eksplisit; bare host di-probe (lihat bawah) |
+| URL + path | `https://acme.com/admin` | halaman spesifik (sqlmap butuh parameter: `?id=1`) |
+| Domain | `acme.com` | resolve ke IP dulu, lalu di-scope-gate |
+| Subdomain | `mail.acme.com` | sama dengan domain |
+| IPv6 | `[2001:db8::1]` | wajib kurung siku |
+| CIDR | `10.10.14.0/24` | auto-expand jadi 254 host (skip `.0`/`.255`) |
+| GitHub owner | `github.com/acme` | **hanya ghrecon** — bukan hostname |
+
+**Bare host (tanpa scheme):** modul web (vulnscan, nikto, xray, webexplore)
+mem-probe wire dulu — https kalau 443 menerima TLS, else http kalau 80
+menerima connect, else fallback https. Tercatat di audit log sebagai
+`scheme.probe`.
+
+**Yang TIDAK diterima:** email, nomor telepon, nama komputer tanpa domain
+(`DESKTOP-ABC` — pakai `.local`), alamat fisik. Target harus alamat jaringan.
 
 ## Urutan pemakaian yang disarankan
 

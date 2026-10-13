@@ -22,7 +22,7 @@ Semua command di bawah ditulis lengkap dengan `.venv\Scripts\python.exe -m saber
 | `init` | Bikin `scope.yaml` (daftar target sah) | Tidak
 | `check <target>` | Cek apakah target boleh diserang | Tidak
 | `guardrail-report` | Lihat pengaturan pengaman | Tidak
-| `scan <target>` | Jalankan modul (recon/vulnscan/triage/exploit) | **Ya**
+| `scan <target>` | Jalankan modul (recon, vulnscan, triage, exploit + 10 modul tool, lihat bawah) | **Ya** |
 | `report` | Bikin laporan Markdown + JSON | Tidak
 
 ## Urutan pakai
@@ -54,16 +54,170 @@ Semua command di bawah ditulis lengkap dengan `.venv\Scripts\python.exe -m saber
 
 Ganti `192.168.100.1` dengan target Tuan.
 
-## 4 Modul
+## 14 Modul
 
 | Modul | Risk | Kegunaan | Butuh
 |---|---|---|---|
 | `recon` | passive | Port + service + subdomain | -
-| `vulnscan` | active | Scan celah via nuclei | `tools/nuclei.exe` (sudah ada)
-| `triage` | passive | Ranking findings | LLM endpoint (opsional)
+| `vulnscan` | active | Scan celah via nuclei (11rb+ template) | `tools/nuclei.exe` (sudah ada)
+| `triage` | passive | Ranking findings (LLM opsional, fallback severity) | LLM endpoint (opsional)
 | `exploit` | exploit | Metasploit via msfrpcd | msfrpcd di WSL2
+| `nmap` | active | Port scan + service detection + OS guess | `tools/nmap` (`fetch_tools`)
+| `nikto` | active | Web server scanner: header hilang, software outdated, misconfig | `perl` + `tools/nikto` + `tools/perl-lib` (auto)
+| `gobuster` | active | Brute-force direktori/subdomain/vhost | wordlist wajib (lihat bawah)
+| `webexplore` | active | Crawl: endpoint, form, parameter, komentar HTML, fingerprint tech | -
+| `xray` | active | Webscan chaitin/xray: 819 PoC (XSS, SQLi, SSRF, XXE, path traversal) | `tools/xray`
+| `ghrecon` | passive | OSINT repo GitHub org: repo publik, org metadata, code search secret | `SABER_GITHUB_TOKEN` (opsional, anon juga jalan)
+| `sqlmap` | exploit | Deteksi + eksploitasi SQL injection | `tools/sqlmap`
+| `capture` | active | Rekam pcap (tshark) | Npcap + admin
+| `mimikatz` | exploit | Ekstrak kredensial LSASS | `mimikatz.exe` (manual) + msfrpcd
+| `burp` | active | Burp Pro REST API scan | Burp Pro + `SABER_BURP_API_KEY`
 
 Gabungkan dengan koma: `--modules recon,vulnscan,triage`.
+
+Unduh binary semua tool sekaligus (sekali saja):
+
+```powershell
+.venv\Scripts\python.exe tools\fetch_tools.py
+```
+
+Hasil: nmap, nikto, gobuster, xray, sqlmap, tshark (wireshark) siap pakai.
+`fetch_tools` juga vendoring `tools/perl-lib/XML/Writer.pm` untuk nikto
+(perl bawaan Git for Windows tidak punya modul itu).
+
+**Peringatan Defender (Windows):** `nikto.pl` dan archive mimikatz
+**langsung dikarantina** Windows Defender. Sebelum fetch, tambah exclusion:
+
+```powershell
+Add-MpPreference -ExclusionPath C:\Users\cayos\Documents\project\saber\tools
+```
+
+`mimikatz` **tidak bisa di-download otomatis** — kalau butuh, undah sendiri
+lalu set `mimikatz_binary` di `saber.yaml`. `burp` butuh Burp Pro yang sudah
+running dengan REST API.
+
+### Wordlist gobuster
+
+`gobuster` butuh wordlist (daftar kata untuk di-brute-force). Set lewat
+`saber.yaml`:
+
+```yaml
+modules:
+  gobuster:
+    wordlist: "wordlists/raft-small-words.txt"
+    modes: ["dir"]           # dir | dns | vhost (bisa banyak)
+    threads: 10
+```
+
+Buat wordlist kecil sendiri (satu kata per baris) atau pakai SecLists.
+`dir` mode akan keluarkan semua path yang ada (200/301/403), path sensitif
+(`admin`, `backup`, `config`, `.git`, `.env`, dll) yang return 200
+digolongkan `low` severity.
+
+## Contoh per modul
+
+### recon — discovery
+
+```powershell
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file scope.yaml --modules recon --no-dry-run
+```
+Hasil: port terbuka + service banner + subdomain (kalau domain).
+Contoh: `ports=[22, 445] services={22: 'ssh (OpenSSH)', 445: 'smb'}`.
+
+### nmap — port scan presisi
+
+```powershell
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1:8080 --scope-file scope.yaml --modules nmap --no-dry-run
+```
+Target boleh URL atau `host:port`; port diambil dari URL kalau ada.
+Contoh: `1 open port(s) on 192.168.100.1`.
+
+### vulnscan — cari celah
+
+```powershell
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1 --scope-file scope.yaml --modules vulnscan --no-dry-run
+```
+Hasil: missing security headers, tech detection, CVE (kalau ada).
+Scan penuh 10-20 menit (11rb+ template).
+
+### nikto — web server audit
+
+```powershell
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1:8080 --scope-file scope.yaml --modules nikto --no-dry-run
+```
+Hasil: missing security headers, software outdated (Server banner), misconfig.
+Jalan dari `tools/nikto/program` (butuh `nikto.conf` — auto-dibuat dari default).
+
+### gobuster — brute-force direktori
+
+```powershell
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1 --scope-file scope.yaml --config-file saber.yaml --modules gobuster --no-dry-run
+```
+Hasil: path yang ada beserta status code. Path sensitif yang 200 = `low`.
+
+### webexplore — crawl aplikasi
+
+```powershell
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1:8080 --scope-file scope.yaml --modules webexplore --no-dry-run
+```
+Hasil: endpoint inventory, form + parameter (nama field), komentar HTML
+(bocor `api_key=...`), fingerprint teknologi (`Server:` header).
+
+### xray — webscan PoC
+
+```powershell
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1 --scope-file scope.yaml --modules xray --no-dry-run
+```
+819 PoC: XSS, SQLi, SSRF, XXE, path traversal, CRLF, upload, cmd injection.
+Config auto-di-generate di `tools/xray/` pada run pertama.
+
+### sqlmap — SQL injection
+
+```powershell
+.venv\Scripts\python.exe -m saber scan "http://192.168.100.1/page?id=1" --scope-file scope.yaml --modules sqlmap --no-dry-run
+```
+Hasil: `injectable: true/false` + DBMS + dump kalau injektable.
+Berikan URL + parameter (`?id=1`) biar sqlmap tahu apa yang di-test.
+
+### ghrecon — OSINT GitHub
+
+```powershell
+.venv\Scripts\python.exe -m saber scan github.com/octocat --scope-file scope.yaml --modules ghrecon --no-dry-run
+```
+**Targetnya `github.com/<owner>`, bukan hostname biasa.** Scope gate tetap
+cek `github.com` resolve ke IP GitHub — masukkan `github.com` ke `allow`.
+Hasil: daftar repo publik + metadata org. Code search cari secret
+(`password`, `api_key`) butuh `SABER_GITHUB_TOKEN`; tanpa token jalan anon
+(rate-limited, code search di-skip dengan audit entry).
+
+### capture — rekam traffic
+
+```powershell
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file scope.yaml --modules capture --no-dry-run
+```
+Hasil: file `.pcap` di `captures/`. Butuh Npcap + terminal admin.
+Kalau Npcap belum ada: `no packets captured` (audit entry, bukan crash).
+
+### exploit + mimikatz — butuh msfrpcd
+
+```powershell
+# Di WSL2 (sekali saja):
+msfrpcd -P msf -a 0.0.0.0 -p 55552
+
+# Di saber:
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file scope.yaml --modules exploit --no-dry-run
+```
+`mimikatz` juga lewat msfrpcd (mode `msf` default). Tanpa daemon:
+`cannot reach msfrpcd` — audit entry, bukan crash.
+
+### burp — Burp Pro
+
+```powershell
+$env:SABER_BURP_API_KEY = "key-dari-burp"
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1 --scope-file scope.yaml --modules burp --no-dry-run
+```
+Burp Pro harus running dengan REST API (`http://127.0.0.1:1337`).
+Tanpa Burp: `burp REST API unreachable` — audit entry, bukan crash.
 
 ## Target yang diterima
 
@@ -193,4 +347,4 @@ nuclei memuat **11.000+ template** dan menjalankannya satu per satu. Default-nya
 .venv\Scripts\python.exe -m pytest tests/ -q --basetemp=.pytest_tmp
 ```
 
-Harus 112 passed. Kalau ada yang gagal, **jangan pakai Saber** — baca `tests/` dulu.
+Harus 353 passed. Kalau ada yang gagal, **jangan pakai Saber** — baca `tests/` dulu.

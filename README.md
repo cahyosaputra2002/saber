@@ -12,6 +12,10 @@ by this tool.** Saber logs actions, but logging is not consent.
 Phases 0–5 (foundation, recon, vuln scan, exploitation, LLM triage, reporting)
 — complete and verified end-to-end (exploit tested live against a real
 msfrpcd in WSL2). Triage and reporting are pure-Python and need no daemon.
+Phase 5 adds ten external tool integrations — nmap, nikto, gobuster,
+webexplore, xray, ghrecon, sqlmap, capture (tshark), mimikatz, and burp
+(Burp Suite Pro REST API) — each wrapped as a scope-gated plugin with the
+same `risk_level` contract and hermetic tests.
 
 | `saber/plugins/exploit.py` | Metasploit orchestration via msfrpcd — launch modules, collect sessions, run post-ex commands |
 | `saber/core/msf.py` | Injectable Metasploit RPC client (pymetasploit3), fail-fast on daemon down |
@@ -25,6 +29,9 @@ msfrpcd in WSL2). Triage and reporting are pure-Python and need no daemon.
 | `saber/core/llm.py` | Injectable OpenAI-compatible chat client (stdlib urllib, no dependency); API key from env, never logged |
 | `saber/core/report.py` | Engagement report builder — Markdown + JSON, sha256 evidence hashes for chain of custody |
 | `saber/cli/app.py` | `init`, `check`, `scan`, `guardrail-report`, `report` commands |
+| `saber/core/binary.py` | Generic external binary resolver + subprocess runner (arg → env → `tools/` → PATH) |
+| `saber/core/http.py` | Injectable HTTP provider (urllib) for API-driven plugins — ghrecon, burp |
+| `saber/plugins/nmap.py` … `burp.py` | Ten phase-5 tool wrappers — nmap, nikto, gobuster, webexplore, xray, ghrecon, sqlmap, capture, mimikatz, burp |
 
 ## Guardrail policy
 
@@ -135,6 +142,38 @@ curl -sL -o nuclei.zip https://github.com/projectdiscovery/nuclei/releases/downl
 python -c "import zipfile; zipfile.ZipFile('nuclei.zip').extractall('tools')"
 ./tools/nuclei.exe -version
 ```
+
+### External tool binaries (phase 5 modules)
+
+Every phase-5 module resolves its tool the same way as `vulnscan`:
+`binary=` config → `<TOOL>_BINARY` env → `./tools/<bundled path>` → PATH.
+Missing binary records a `binary.missing` audit entry and returns an
+actionable error — the module never crashes the run.
+
+`tools/fetch_tools.py` stages them in one go (gitignored, so nothing
+accidentally ships):
+
+```bash
+.venv/Scripts/python.exe tools/fetch_tools.py            # fetch all
+.venv/Scripts/python.exe tools/fetch_tools.py --only nmap,wireshark
+.venv/Scripts/python.exe tools/fetch_tools.py --list     # what + where
+```
+
+| Module | Tool | How it is staged |
+|---|---|---|
+| `nmap` | nmap 7.99 | NSIS installer extracted into `tools/nmap` (no install, no UAC) |
+| `nikto` | nikto (Perl) | source zip from `sullo/nikto@main` — needs `perl` on PATH |
+| `gobuster` | gobuster 3.8 | release zip |
+| `webexplore` | none | pure-Python crawler |
+| `xray` | chaitin/xray 1.9 | release zip |
+| `ghrecon` | none | GitHub API only; set `SABER_GITHUB_TOKEN` for rate limit + code search |
+| `sqlmap` | sqlmap | source zip — runs via the venv interpreter |
+| `capture` | tshark 4.4 | Wireshark portable build extracted into `tools/wireshark` (no install); needs Npcap + admin at runtime |
+| `mimikatz` | mimikatz | **manual** — Defender quarantines the archive on download. Fetch it yourself and set `modules.mimikatz.binary` |
+| `burp` | Burp Pro | not downloaded — start Burp with its REST API listener and set `SABER_BURP_API_KEY` |
+
+`gobuster` also needs a wordlist (`modules.gobuster.wordlist`) — none is
+bundled on purpose.
 
 ### Metasploit / msfrpcd (exploit module)
 

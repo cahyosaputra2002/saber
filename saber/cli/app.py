@@ -17,8 +17,17 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-_MODULES = ["saber.plugins.recon", "saber.plugins.vulnscan",
-            "saber.plugins.exploit", "saber.plugins.triage"]  # phase 1-4
+_MODULES = [
+    # phase 1-4 (foundation)
+    "saber.plugins.recon", "saber.plugins.vulnscan",
+    "saber.plugins.exploit", "saber.plugins.triage",
+    # tool integrations
+    "saber.plugins.nmap", "saber.plugins.nikto", "saber.plugins.gobuster",
+    "saber.plugins.webexplore", "saber.plugins.xray", "saber.plugins.ghrecon",
+    "saber.plugins.sqlmap", "saber.plugins.capture", "saber.plugins.mimikatz",
+    "saber.plugins.burp",
+    "saber.plugins.routeros",
+]
 
 
 def _load_modules() -> None:
@@ -124,12 +133,15 @@ def scan(
                 typer.echo(f"    {res['target']}: ports={res['open_ports']}"
                            f" services={res.get('services', {})}"
                            f" subdomains={len(res.get('subdomains', []))}")
-            elif "findings" in res:          # vulnscan
+            elif "findings" in res and isinstance(res["findings"], list):
                 typer.echo(f"    {res['target']}: {len(res['findings'])} finding(s)"
                            + (" [dry-run]" if res.get("dry_run") else ""))
                 for f in res["findings"]:
-                    typer.echo(f"      [{f['severity'].upper()}] {f['name']}"
-                               f" ({f['template_id']}) @ {f['matched_at']}")
+                    label = f.get("name") or f.get("title") or "finding"
+                    extra = f" ({f['template_id']}) @ {f['matched_at']}" \
+                        if "template_id" in f else ""
+                    sev = str(f.get("severity", "info")).upper()
+                    typer.echo(f"      [{sev}] {label}{extra}")
             elif "ranked" in res:         # triage
                 ranked = res["ranked"]
                 typer.echo(f"    {res['target']}: {len(ranked)} ranked"

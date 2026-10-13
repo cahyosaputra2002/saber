@@ -70,3 +70,97 @@ modules:
     post_commands:
       - id
       - uname -a
+
+  # --- Nmap (phase 5) ----------------------------------------------------
+  # Active: TCP port scan of the top ~100 ports per target. Sweeps every host
+  # in scope, so keep the rate sane on shared networks.
+  nmap:
+    # Leave binary empty to resolve tools/nmap/nmap.exe, then PATH.
+    nmap_binary: null
+    # Extra flags appended verbatim (e.g. ["-sV", "--script", "banner"]).
+    nmap_extra_args: []
+    nmap_rate: 0          # 0 = no --max-rate cap
+    nmap_timeout_sec: 900
+
+  # --- Nikto (phase 5) ---------------------------------------------------
+  # Active: web server vulnerability checks. Needs a perl interpreter on
+  # PATH when running from the fetched source tree.
+  nikto:
+    nikto_binary: null    # null → tools/nikto/program/nikto.pl
+    nikto_tuning: "x"     # 1-9, a combination string, or "x" for all
+    nikto_timeout_sec: 900
+
+  # --- Gobuster (phase 5) ------------------------------------------------
+  # Active: brute-forces directory/file names. Supply a wordlist — there is
+  # no bundled default on purpose.
+  gobuster:
+    gobuster_binary: null
+    gobuster_wordlist: "" # REQUIRED, e.g. C:/usr/share/wordlists/dirb/common.txt
+    gobuster_threads: 10
+    gobuster_modes: ["dir"]   # dir | dns | vhost
+    gobuster_timeout_sec: 600
+
+  # --- Web explore (phase 5) ---------------------------------------------
+  # Active: pure-python crawl of the target site. Discovers endpoints, forms,
+  # leaked parameters and technology fingerprints. No binary required.
+  webexplore:
+    webexplore_max_depth: 2
+    webexplore_max_pages: 50
+    webexplore_timeout_sec: 15
+
+  # --- Xray (phase 5) ----------------------------------------------------
+  # Active: chaitin/xray webscan. The binary is fetched into tools/xray/.
+  xray:
+    xray_binary: null
+    # Comma-separated plugin list, or empty for xray's default set.
+    xray_plugins: ""
+    xray_timeout_sec: 1200
+
+  # --- GitHub recon (phase 5) --------------------------------------------
+  # Passive: reads the GitHub API only, never touches the target directly.
+  # Point this at the org that owns the in-scope infrastructure.
+  ghrecon:
+    ghrecon_token_env: SABER_GITHUB_TOKEN
+    ghrecon_timeout_sec: 30
+    ghrecon_max_pages: 5
+
+  # --- SQLmap (phase 5) --------------------------------------------------
+  # Exploit: confirms and exploits SQL injection. Runs --batch, so it never
+  # prompts — but it CAN dump data. Keep require_confirm above enabled.
+  sqlmap:
+    sqlmap_binary: null   # null → tools/sqlmap/sqlmap.py (run via python)
+    sqlmap_level: 1       # 1-5, higher = more test vectors
+    sqlmap_risk: 1        # 1-3, higher = more likely to break things
+    sqlmap_tamper: ""     # e.g. "space2comment"
+    sqlmap_timeout_sec: 1200
+
+  # --- Capture (phase 5) -------------------------------------------------
+  # Active: records a pcap per target with tshark. Needs Npcap + admin on
+  # Windows; on failure the error tells you which is missing.
+  capture:
+    capture_binary: null  # null → tools/wireshark portable tshark.exe
+    capture_interface: "" # empty → first non-virtual adapter via `tshark -D`
+    capture_duration_sec: 60
+    capture_filter: ""    # empty → "host <target IP>"; BPF otherwise
+    capture_outdir: captures
+
+  # --- Mimikatz (phase 5) ------------------------------------------------
+  # Exploit: post-exploitation credential extraction from LSASS. Windows only,
+  # needs admin in direct mode. Secrets never enter the evidence store — only
+  # the credential TYPE is recorded, values are redacted.
+  mimikatz:
+    # The archive is quarantined by Defender on download, so fetch it yourself
+    # and point this at the unpacked x64/mimikatz.exe.
+    mimikatz_binary: null
+    mimikatz_mode: msf    # msf (via open session) | direct (local binary)
+    mimikatz_commands:
+      - sekurlsa::logonPasswords
+
+  # --- Burp (phase 5) ----------------------------------------------------
+  # Active: drives the Burp Suite Professional REST API. Start Burp with the
+  # API listener on first, the module health-checks it and fails fast.
+  burp:
+    burp_api_url: "http://127.0.0.1:1337"
+    burp_api_key_env: SABER_BURP_API_KEY
+    burp_timeout_sec: 60    # poll interval
+    burp_scan_timeout_sec: 1800
