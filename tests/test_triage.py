@@ -14,8 +14,10 @@ import pytest
 
 from saber.core import EvidenceStore, Finding, ModuleContext, Scope, ScopeGate
 from saber.core.config import GuardrailConfig
+from saber.core.http import HttpResponse
 from saber.core.llm import LlmError
-from saber.plugins.triage import TriagePlugin
+from saber.plugins.triage import (KEV_URL, TriagePlugin, _known_exploited_hit,
+                                  load_kev_cves, refresh_kev_cache)
 
 
 def _finding(store: EvidenceStore, target: str, severity: str, title: str) -> int:
@@ -374,3 +376,331 @@ def test_attack_path_omitted_without_recorded_context(ctx: ModuleContext) -> Non
 
     stored = ctx.evidence.triage_for("victim.test")
     assert "ATTACK PATH" not in stored[0]["rationale"]
+
+
+# --- CISA KEV cache (hermetic: cisa.gov is never contacted) ----------------
+
+KEV_FEED = {
+    "title": "CISA Known Exploited Vulnerabilities Catalog",
+    "catalogVersion": "1.0",
+    "count": 2,
+    "released": "2026-10-01T00:00:00.000Z",
+    "vulnerabilities": [
+        {"cveID": "CVE-2022-1388", "vendorProject": "F5", "product": "BIG-IP",
+         "vulnerabilityName": "F5 BIG-IP iControl REST RCE", "dateAdded": "2022-06-28",
+         "shortDescription": "F5 BIG-IP iControl REST allows authenticated RCE.",
+         "requiredAction": "Apply updates.", "dueDate": "2022-07-19",
+         "knownRansomwareCampaignUse": "Known", "notes": "", "cwes": ["CWE-22"]},
+        {"cveID": "CVE-2021-40539", "vendorProject": "Zoho", "product": "ManageEngine",
+         "vulnerabilityName": "Zoho ManageEngine AD SelfService Plus RCE",
+         "dateAdded": "2021-09-30",
+         "shortDescription": "Zoho ManageEngine ADSelfService Plus allows RCE.",
+         "requiredAction": "Apply updates.", "dueDate": "2021-10-18",
+         "knownRansomwareCampaignUse": "Known", "notes": "", "cwes": ["CWE-287"]},
+    ],
+}
+
+
+class FakeHttp:
+    """Records GETs and returns a canned response — the wire is never touched."""
+
+    def __init__(self, body: str = "", status: int = 200, error: str = "",
+                 raises: BaseException | None = None) -> None:
+        self.body = body
+        self.status = status
+        self.error = error
+        self.raises = raises
+        self.calls: list[dict] = []
+
+    def get(self, url: str, headers: dict | None = None,
+            timeout: float = 15.0) -> HttpResponse:
+        self.calls.append({"url": url, "headers": headers, "timeout": timeout})
+        if self.raises is not None:
+            raise self.raises
+        return HttpResponse(status=self.status, url=url, body=self.body,
+                            error=self.error)
+
+
+def _write_cache(path: Path, cves: list[str]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"url": KEV_URL, "count": len(cves), "cves": cves}),
+                    encoding="utf-8")
+    return path
+
+
+def _kev_ctx(tmp_path: Path, **kev: object) -> ModuleContext:
+    """A context whose config carries kev_* settings. The fields are registered
+    on GuardrailConfig separately; set them directly so these tests do not
+    depend on that registration."""
+    cfg = GuardrailConfig()
+    for key, value in kev.items():
+        setattr(cfg, key, value)
+    store = EvidenceStore(tmp_path / "kev.db")
+    return ModuleContext(scope=ScopeGate(Scope(allow=["victim.test"])),
+                         evidence=store, config=cfg)
+
+
+def _audit_detail(ctx: ModuleContext, action: str) -> dict:
+    rows = ctx.evidence._conn.execute(
+        "SELECT detail FROM audit_log WHERE action = ?", (action,)).fetchall()
+    assert rows, f"no audit row for action {action!r}"
+    return json.loads(rows[0][0])
+
+
+def _audit_actions(ctx: ModuleContext) -> list[str]:
+    return [r[0] for r in
+            ctx.evidence._conn.execute("SELECT action FROM audit_log")]
+
+
+def _reasons(out: dict) -> list[str]:
+    return out["results"][0]["ranked"][0]["exploitability"]["reasons"]
+
+
+# ---------- cache loader ----------
+
+def test_load_kev_cache_returns_sorted_uppercase_ids(tmp_path: Path) -> None:
+    cache = _write_cache(tmp_path / "kev_cves.json",
+                         ["cve-2022-1388", "CVE-2021-44228"])
+    assert load_kev_cves(cache) == ("CVE-2021-44228", "CVE-2022-1388")
+
+
+def test_load_kev_cache_missing_file_warns_and_returns_empty(tmp_path: Path,
+                                                             capsys) -> None:
+    assert load_kev_cves(tmp_path / "gone.json") == ()
+    assert "seed list" in capsys.readouterr().err
+    # No path configured at all is the same as no cache.
+    assert load_kev_cves(None) == ()
+
+
+def test_load_kev_cache_corrupt_json_warns_and_returns_empty(tmp_path: Path,
+                                                             capsys) -> None:
+    p = tmp_path / "kev_cves.json"
+    p.write_text("{oops: not json", encoding="utf-8")
+    assert load_kev_cves(p) == ()
+    assert "unreadable" in capsys.readouterr().err
+
+
+def test_load_kev_cache_accepts_a_verbatim_feed_copy(tmp_path: Path) -> None:
+    p = tmp_path / "feed.json"
+    p.write_text(json.dumps(KEV_FEED), encoding="utf-8")
+    assert load_kev_cves(p) == ("CVE-2021-40539", "CVE-2022-1388")
+
+
+# ---------- refresh ----------
+
+def test_refresh_kev_cache_fetches_and_writes_atomically(tmp_path: Path) -> None:
+    cache = tmp_path / "nested" / "dir" / "kev_cves.json"
+    http = FakeHttp(json.dumps(KEV_FEED))
+
+    count = refresh_kev_cache(http, KEV_URL, cache)
+
+    assert count == 2
+    assert http.calls[0]["url"] == KEV_URL
+    assert cache.is_file()
+    assert list(cache.parent.glob("*.tmp")) == []          # os.replace cleaned up
+    stored = json.loads(cache.read_text(encoding="utf-8"))
+    assert stored == {"url": KEV_URL, "count": 2,
+                      "cves": ["CVE-2021-40539", "CVE-2022-1388"]}
+    assert load_kev_cves(cache) == ("CVE-2021-40539", "CVE-2022-1388")
+
+
+def test_refresh_kev_cache_rejects_bad_schema_and_keeps_the_old_cache(
+        tmp_path: Path, capsys) -> None:
+    cache = _write_cache(tmp_path / "kev_cves.json", ["CVE-2021-44228"])
+    http = FakeHttp(json.dumps({"title": "not the KEV feed", "count": 1}))
+
+    assert refresh_kev_cache(http, KEV_URL, cache) == 0
+    assert "schema" in capsys.readouterr().err
+    assert load_kev_cves(cache) == ("CVE-2021-44228",)     # untouched
+
+
+def test_refresh_kev_cache_reports_network_failure(tmp_path: Path,
+                                                   capsys) -> None:
+    http = FakeHttp(status=0, error="Name or service not known")
+    assert refresh_kev_cache(http, KEV_URL, tmp_path / "kev_cves.json") == 0
+    assert "KEV refresh failed" in capsys.readouterr().err
+
+
+def test_refresh_kev_cache_survives_a_raising_provider(tmp_path: Path) -> None:
+    http = FakeHttp(raises=RuntimeError("connection reset"))
+    assert refresh_kev_cache(http, KEV_URL, tmp_path / "kev_cves.json") == 0
+
+
+# ---------- merge into scoring ----------
+
+def test_known_exploited_hit_merges_seed_kev_and_engagement_cves() -> None:
+    """Three sources become one sorted id list; the winner is deterministic
+    regardless of which source contributed it."""
+    finding = {"id": 1, "title": "two CVEs: CVE-2022-1388 and CVE-2099-1111",
+               "module": "vulnscan", "evidence": {}}
+    assert _known_exploited_hit(finding, [finding],
+                                ("CVE-2099-1111",), ("CVE-2022-1388",)) \
+        == "CVE-2022-1388 is on the known-exploited list"   # sorted first
+
+    kev_only = {"id": 2, "title": "Zoho ManageEngine CVE-2021-40539",
+                "module": "vulnscan", "evidence": {}}
+    assert _known_exploited_hit(kev_only, [kev_only], (),
+                                ("CVE-2021-40539",)) \
+        == "CVE-2021-40539 is on the known-exploited list"
+
+    seed = {"id": 3, "title": "Apache Log4Shell CVE-2021-44228",
+            "module": "vulnscan", "evidence": {}}
+    assert _known_exploited_hit(seed, [seed], (), ()) \
+        == "CVE-2021-44228 is on the known-exploited list"
+
+
+def test_kev_ids_are_never_matched_against_banners() -> None:
+    """A KEV id contributes an id to match, never a banner token — feed product
+    strings are too loose for the 'does this service+version match' question."""
+    findings = [{"id": 1, "title": "weak TLS configuration", "module": "nikto",
+                 "evidence": {"banner": "OpenSSL 1.0.1f"}}]
+    hit = _known_exploited_hit(findings[0], findings, (), ("CVE-2099-7777",))
+    assert hit == "observed service+version matches known-exploited CVE-2014-0160"
+    assert "CVE-2099-7777" not in hit
+
+
+def test_kev_cache_makes_a_finding_known_exploited(tmp_path: Path) -> None:
+    """The same finding scores known-exploited with a cache, plain without one —
+    which is exactly the offline-by-default guarantee."""
+    cache = _write_cache(tmp_path / "kev_cves.json", ["CVE-2022-1388"])
+    ctx = _kev_ctx(tmp_path, kev_cache_path=str(cache))
+    _finding(ctx.evidence, "victim.test", "high",
+             "F5 BIG-IP iControl REST CVE-2022-1388")
+
+    out = TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+    assert any("CVE-2022-1388" in r and "known-exploited" in r
+               for r in _reasons(out))
+
+    ctx2 = _kev_ctx(tmp_path / "no-cache")
+    _finding(ctx2.evidence, "victim.test", "high",
+             "F5 BIG-IP iControl REST CVE-2022-1388")
+    out2 = TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx2)
+    assert not any("known-exploited" in r for r in _reasons(out2))
+
+
+# ---------- plugin wiring ----------
+
+def test_plugin_audits_kev_loaded_and_skips_refresh_when_cache_exists(
+        tmp_path: Path) -> None:
+    cache = _write_cache(tmp_path / "kev_cves.json", ["CVE-2022-1388"])
+    http = FakeHttp()
+    ctx = _kev_ctx(tmp_path, kev_cache_path=str(cache), kev_refresh_enabled=True)
+    _finding(ctx.evidence, "victim.test", "low", "CVE-2021-44228")
+
+    TriagePlugin(client=StubModel("not json"), http=http).run(["victim.test"], ctx)
+
+    assert http.calls == []                                # cache exists, no fetch
+    assert _audit_detail(ctx, "kev.loaded")["count"] == 1
+    assert "kev.refresh" not in _audit_actions(ctx)
+
+
+def test_plugin_skips_kev_and_never_fetches_by_default(tmp_path: Path) -> None:
+    """kev_refresh_enabled defaults to off: scoring stays offline, the skip is
+    audited so the operator can see the seed list was used."""
+    http = FakeHttp()
+    ctx = _kev_ctx(tmp_path, kev_cache_path=str(tmp_path / "absent.json"))
+    _finding(ctx.evidence, "victim.test", "low", "CVE-2021-44228")
+
+    TriagePlugin(client=StubModel("not json"), http=http).run(["victim.test"], ctx)
+
+    assert http.calls == []
+    assert "seed list" in _audit_detail(ctx, "kev.skipped")["reason"]
+
+
+def test_plugin_refreshes_kev_cache_when_enabled(tmp_path: Path) -> None:
+    cache = tmp_path / "kev_cves.json"
+    http = FakeHttp(json.dumps(KEV_FEED))
+    ctx = _kev_ctx(tmp_path, kev_cache_path=str(cache), kev_refresh_enabled=True)
+    _finding(ctx.evidence, "victim.test", "high",
+             "Zoho ManageEngine CVE-2021-40539")
+
+    out = TriagePlugin(client=StubModel("not json"), http=http).run(
+        ["victim.test"], ctx)
+
+    assert [c["url"] for c in http.calls] == [KEV_URL]
+    assert _audit_detail(ctx, "kev.refresh")["count"] == 2
+    assert load_kev_cves(cache) == ("CVE-2021-40539", "CVE-2022-1388")
+    assert any("CVE-2021-40539" in r and "known-exploited" in r
+               for r in _reasons(out))
+
+
+def test_kev_refresh_failure_degrades_to_the_seed_list(tmp_path: Path,
+                                                       capsys) -> None:
+    """A dead feed is a warning, not a crash: the run still scores, and the
+    curated seed keeps working."""
+    http = FakeHttp(status=503, error="HTTP 503")
+    ctx = _kev_ctx(tmp_path, kev_cache_path=str(tmp_path / "kev_cves.json"),
+                   kev_refresh_enabled=True)
+    _finding(ctx.evidence, "victim.test", "high",
+             "Apache Log4Shell CVE-2021-44228")
+
+    out = TriagePlugin(client=StubModel("not json"), http=http).run(
+        ["victim.test"], ctx)
+
+    assert _audit_detail(ctx, "kev.refresh")["count"] == 0
+    assert "KEV refresh failed" in capsys.readouterr().err
+    assert any("CVE-2021-44228" in r and "known-exploited" in r
+               for r in _reasons(out))
+
+
+def test_dry_run_never_refreshes_the_kev_cache(tmp_path: Path) -> None:
+    """dry_run sends nothing — not even to cisa.gov."""
+    http = FakeHttp(json.dumps(KEV_FEED))
+    ctx = _kev_ctx(tmp_path, kev_cache_path=str(tmp_path / "kev_cves.json"),
+                   kev_refresh_enabled=True)
+    ctx.dry_run = True
+    _finding(ctx.evidence, "victim.test", "low", "CVE-2021-44228")
+
+    TriagePlugin(client=StubModel("not json"), http=http).run(["victim.test"], ctx)
+
+    assert http.calls == []
+    assert _audit_detail(ctx, "kev.refresh")["skipped"] == "dry-run"
+
+
+@pytest.mark.parametrize("module,evidence", [
+    ("xray", {"payload": "admin' OR 1=1--", "url": "http://victim.test/"}),
+    ("burp", {"name": "SQL injection", "url": "http://victim.test/",
+              "confidence": "Firm"}),
+    ("nikto", {"msg": "Server: Apache 2.4.49", "url": "http://victim.test/",
+               "banner": "Apache/2.4.49"}),
+    ("sqlmap", {"payload": "1 UNION SELECT"}),
+])
+def test_active_scanner_payload_counts_as_proof(module: str, evidence: dict) -> None:
+    """An active scanner that fired a payload and recorded the working one has
+    watched the weakness fire. xray/burp/nikto must score like sqlmap, not like
+    a heuristic guess — this is the largest single weight in the score."""
+    from saber.plugins.triage import _proof_signal
+    ok, _ = _proof_signal({"module": module, "evidence": evidence})
+    assert ok, f"{module} records a confirmed result but is scored as inferred"
+
+
+@pytest.mark.parametrize("module,evidence", [
+    ("gobuster", {"path": "/admin", "status": 200}),
+    ("webexplore", {"action": "/login", "method": "post", "params": ["q"]}),
+    ("ghrecon", {"repo": "secret-keys", "html_url": "https://github.com/o/r"}),
+])
+def test_passive_finder_is_not_promoted_to_proof(module: str, evidence: dict) -> None:
+    """Directory listing, crawl maps and OSINT are heuristics — they stay
+    inferred so a proven finding of equal severity always outranks them."""
+    from saber.plugins.triage import _proof_signal
+    ok, _ = _proof_signal({"module": module, "evidence": evidence})
+    assert not ok
+
+
+def test_xray_confirmed_injection_scores_like_sqlmap(ctx: ModuleContext) -> None:
+    """Regression: xray recorded a working payload but _proof_signal only knew
+    the sqlmap shape, so the same confirmed injection scored 0.40 against
+    sqlmap's 0.80."""
+    from saber.core.evidence import Finding
+    from saber.plugins.triage import TriagePlugin
+    for module, ev in [
+        ("xray", {"payload": "a", "matched_at": "https://victim.test/"}),
+        ("sqlmap", {"payload": "a", "matched_at": "https://victim.test/"}),
+    ]:
+        ctx.evidence.record_finding(Finding(module, "victim.test", "high",
+                                            f"{module} injection", ev))
+    out = TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+    by_module = {f["module"]: r["exploitability"]["score"]
+                 for f, r in zip(ctx.evidence.findings_for("victim.test"),
+                                 out["results"][0]["ranked"])}
+    assert by_module["xray"] == by_module["sqlmap"]

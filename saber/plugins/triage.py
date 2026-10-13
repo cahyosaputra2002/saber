@@ -11,7 +11,9 @@ top of the raw severity:
        sqlmap payload, reproduction curl command), or only infer it?
      - PoC: is a PoC or exploit artifact recorded in the results?
      - known-exploited: does the finding name a CVE on the known-exploited
-       seed list, or does an observed service+version match one?
+       seed list (extendable per engagement, and — only when the operator opts
+       in — with CISA KEV ids cached locally), or does an observed
+       service+version match a curated seed token?
      - exposure: is the vulnerable service on an open port of a
        publicly-addressed host?
    Unproven findings are capped below proven ones, and every score carries the
@@ -31,9 +33,11 @@ Design rules that make this safe to actually run:
     ranking, never crashes.
   - an unreachable model is not a hard stop. Triage still produces a usable
     (deterministic) ranking; the audit log records that the model was skipped.
-  - passive risk level: triage reads recorded findings and sends them to the
+  - passive risk level: triage reads recorded findings and sends them to a
     configured LLM endpoint only. No target is ever touched, and the
-    exploitability scoring never leaves the process.
+    exploitability scoring never leaves the process. The one network fetch
+    triage can make is the CISA KEV catalog refresh — off by default, billed
+    as a separate step, and never part of scoring.
 
 Send-to-LLM data note: findings describe the target's actual weaknesses. Point
 llm_base_url at a server you control unless the engagement allows exfiltrating
@@ -44,12 +48,16 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from ..core.config import GuardrailConfig
 from ..core.evidence import EvidenceStore
+from ..core.http import DEFAULT_TIMEOUT, HttpProvider, RealHttp
 from ..core.llm import HttpLlmClient, LlmError, LlmProvider
 from ..core.plugin import ModuleContext, SaberPlugin
 
@@ -66,6 +74,8 @@ ANNOTATED_PRIORITIES = frozenset({"critical", "high"})
 # Each entry is (CVE id, product token). The id is matched against anything a
 # scanner wrote; the token is matched only against observed service/version
 # banners, which is the "does this service+version match" question.
+# The CISA KEV cache (KEV_URL below) extends the ids at runtime — never the
+# tokens, because feed product strings are too loose to match banners safely.
 KNOWN_EXPLOITED: tuple[tuple[str, str], ...] = (
     ("CVE-2014-0160", "openssl"),        # Heartbleed
     ("CVE-2014-6271", "bash"),           # Shellshock
@@ -81,6 +91,14 @@ KNOWN_EXPLOITED: tuple[tuple[str, str], ...] = (
     ("CVE-2023-4966", "netscaler"),      # Citrix Bleed (NetScaler ADC)
     ("CVE-2024-3400", "pan-os"),         # Palo Alto GlobalProtect
 )
+
+# --- CISA KEV catalog (opt-in refresh; scoring stays offline) ---------------
+# The official CISA Known Exploited Vulnerabilities feed. Refreshing it is a
+# separate, explicit, opt-in step (config kev_refresh_enabled, default off);
+# the cached cveIDs extend the known-exploited ids like any other CVE id.
+KEV_URL = ("https://www.cisa.gov/sites/default/files/feeds/"
+           "known_exploited_vulnerabilities.json")
+DEFAULT_KEV_CACHE_PATH = "data/kev_cves.json"   # relative to the engagement cwd
 
 # Ports whose services are directly reachable from the internet. Any open port
 # counts as exposure; these make the reason explicit.
@@ -146,6 +164,124 @@ class TriageRow:
     def to_dict(self) -> dict[str, Any]:
         return self.__dict__
 
+
+# --- CISA KEV cache ----------------------------------------------------------
+
+def _warn(msg: str) -> None:
+    """A cache problem is audible but never fatal: triage degrades to the seed
+    list and keeps scoring."""
+    print(f"[triage] {msg}", file=sys.stderr)
+
+
+def load_kev_cves(path: str | Path | None) -> tuple[str, ...]:
+    """CVE ids from the local KEV cache, sorted and uppercased (deterministic).
+
+    The cache is an accelerator, never a dependency: a missing, unreadable or
+    empty file warns and returns () so scoring falls back to the seed list.
+    Both shapes are accepted — our compact cache ({"cves": [...]}) and a
+    verbatim copy of the CISA feed ({"vulnerabilities": [{"cveID": ...}]}).
+    Never raises.
+    """
+    if not path:
+        return ()
+    p = Path(path)
+    try:
+        if not p.is_file():
+            _warn(f"KEV cache not found at {p} — scoring uses the seed list only")
+            return ()
+        with p.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        _warn(f"KEV cache at {p} is unreadable ({exc}) — seed list only")
+        return ()
+
+    raw = data.get("cves") if isinstance(data, dict) else None
+    if isinstance(raw, list):
+        entries = raw
+    else:
+        vulns = data.get("vulnerabilities") if isinstance(data, dict) else None
+        entries = ([v.get("cveID") for v in vulns if isinstance(v, dict)]
+                   if isinstance(vulns, list) else [])
+
+    ids = set()
+    for entry in entries:
+        if isinstance(entry, str):
+            cve = entry.strip().upper()
+            if cve:
+                ids.add(cve)
+    if not ids:
+        _warn(f"KEV cache at {p} holds no CVE ids — seed list only")
+    return tuple(sorted(ids))
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Write via tmp + os.replace so a crash mid-write cannot truncate an
+    existing cache. Raises OSError for the caller to handle."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def refresh_kev_cache(http: HttpProvider | None = None,
+                      url: str = KEV_URL,
+                      path: str | Path = DEFAULT_KEV_CACHE_PATH) -> int:
+    """Fetch the CISA KEV feed and cache its CVE ids locally.
+
+    This is the only network touch in triage, and it is opt-in. Returns the
+    number of cached ids; 0 (with a warning, never an exception) when the fetch
+    fails or the feed does not look like the KEV schema. A failed refresh
+    leaves any existing cache untouched.
+    """
+    provider = http if http is not None else RealHttp()
+    try:
+        resp = provider.get(url, timeout=DEFAULT_TIMEOUT)
+    except Exception as exc:                     # a broken provider must not kill triage
+        _warn(f"KEV refresh failed ({exc})")
+        return 0
+    if not resp.ok:
+        _warn(f"KEV refresh failed: {resp.error or f'HTTP {resp.status}'}")
+        return 0
+    try:
+        data = json.loads(resp.body)
+    except json.JSONDecodeError as exc:
+        _warn(f"KEV feed at {url} is not JSON ({exc})")
+        return 0
+
+    vulns = data.get("vulnerabilities") if isinstance(data, dict) else None
+    count = data.get("count") if isinstance(data, dict) else None
+    if not isinstance(vulns, list) or not isinstance(count, int):
+        _warn(f"KEV feed at {url} does not match the schema "
+              "(expected 'count' and 'vulnerabilities')")
+        return 0
+    if count != len(vulns):
+        # Not fatal: we cache what the feed actually listed and stay conservative.
+        _warn(f"KEV feed claims count={count} but lists {len(vulns)} entries")
+
+    cves: list[str] = []
+    seen: set[str] = set()
+    for v in vulns:
+        if not isinstance(v, dict):
+            continue
+        cve = str(v.get("cveID") or "").strip().upper()
+        if cve and cve not in seen:
+            seen.add(cve)
+            cves.append(cve)
+    cves.sort()  # deterministic cache, whatever order the feed happens to use
+    if not cves:
+        _warn(f"KEV feed at {url} listed no CVE ids")
+        return 0
+
+    try:
+        _atomic_write(Path(path), json.dumps({"url": url, "count": len(cves),
+                                              "cves": cves}, indent=1))
+    except OSError as exc:
+        _warn(f"KEV cache could not be written to {path} ({exc})")
+        return 0
+    return len(cves)
 
 # --- exploitability signals --------------------------------------------------
 
@@ -259,6 +395,17 @@ def _proof_signal(finding: dict[str, Any]) -> tuple[bool, str]:
         return True, "an exploit module recorded a live session on the target"
     if module == "sqlmap" and ev.get("payload"):
         return True, "sqlmap confirmed the injection with a working payload"
+    # Active scanners that fire a payload at the target and record the working
+    # one have watched the weakness happen — a confirmed result, not a guess.
+    # xray writes `payload` on every finding it confirms; burp carries a
+    # scanner confidence label; nikto's banner check fires on an observed
+    # live response.
+    if module == "xray" and ev.get("payload"):
+        return True, "xray confirmed the weakness with a working payload"
+    if module == "burp" and str(ev.get("confidence") or "").strip():
+        return True, "Burp Suite reported the issue with scanner confidence"
+    if module == "nikto" and ev.get("banner"):
+        return True, "nikto observed the server banner in a live response"
     if module == "mimikatz":
         return True, "credentials were extracted from the target"
     if ev.get("curl") or ev.get("curl-command"):
@@ -281,11 +428,16 @@ def _poc_signal(finding: dict[str, Any], findings: list[dict[str, Any]]) -> bool
 
 
 def _known_exploited_hit(finding: dict[str, Any], findings: list[dict[str, Any]],
-                         known_cves: tuple[str, ...] = ()) -> str | None:
+                         known_cves: tuple[str, ...] = (),
+                         kev_cves: tuple[str, ...] = ()) -> str | None:
     """A CVE id on the known-exploited list, or an observed service+version that
-    matches one. `known_cves` extends the seed list per engagement."""
+    matches one. Three sources merge into one id list, in a deterministic
+    (sorted) order: the curated seed, the CISA KEV cache, and per-engagement
+    `known_cves`. KEV contributes ids only — feed product strings are not
+    matched against banners, where they would fire on stray words."""
     text = _evidence_text(finding)
     cve_ids = {cve.lower() for cve in known_cves}
+    cve_ids.update(cve.lower() for cve in kev_cves)
     cve_ids.update(cve.lower() for cve, _ in KNOWN_EXPLOITED)
     for cve in sorted(cve_ids):                       # deterministic order
         if cve in text:
@@ -321,11 +473,13 @@ def _exposure_reason(finding: dict[str, Any], findings: list[dict[str, Any]]) ->
 
 def score_exploitability(finding: dict[str, Any],
                          findings: list[dict[str, Any]],
-                         known_cves: tuple[str, ...] = ()) -> Exploitability:
+                         known_cves: tuple[str, ...] = (),
+                         kev_cves: tuple[str, ...] = ()) -> Exploitability:
     """Score one finding 0..1 from the evidence of the whole target run.
 
     `findings` is every finding recorded for the target: exposure and PoC
-    context legitimately come from what other modules observed.
+    context legitimately come from what other modules observed. `kev_cves`
+    extends the known-exploited ids from the local CISA KEV cache (offline).
     """
     score = 0.0
     reasons: list[str] = []
@@ -339,7 +493,7 @@ def score_exploitability(finding: dict[str, Any],
         score += WEIGHT_POC
         reasons.append("a PoC or exploit artifact is present in the results")
 
-    hit = _known_exploited_hit(finding, findings, known_cves)
+    hit = _known_exploited_hit(finding, findings, known_cves, kev_cves)
     if hit:
         score += WEIGHT_KNOWN
         reasons.append(hit)
@@ -432,12 +586,48 @@ class TriagePlugin(SaberPlugin):
     risk_level = "passive"
 
     def __init__(self, client: LlmProvider | None = None,
-                 known_cves: list[str] | None = None) -> None:
+                 known_cves: list[str] | None = None,
+                 http: HttpProvider | None = None) -> None:
         """`client` is normally built from config on first use; inject one for
         hermetic tests. `known_cves` extends KNOWN_EXPLOITED for this
-        engagement (e.g. the CVEs your customer is being blackmailed over)."""
+        engagement (e.g. the CVEs your customer is being blackmailed over).
+        `http` is only used by the opt-in KEV refresh, and injectable for the
+        same reason."""
         self._client = client
         self.known_cves = tuple(c.strip().lower() for c in (known_cves or []) if c.strip())
+        self._http: HttpProvider = http if http is not None else RealHttp()
+
+    # ---------- CISA KEV cache ----------
+
+    def _load_kev(self, ctx: ModuleContext) -> tuple[str, ...]:
+        """The local KEV cache's CVE ids, or () — scoring then degrades to the
+        seed list. The refresh that fills the cache is opt-in (default off),
+        never happens during scoring, and is audited either way.
+        """
+        path = Path(getattr(ctx.config, "kev_cache_path", DEFAULT_KEV_CACHE_PATH))
+        url = getattr(ctx.config, "kev_url", KEV_URL)
+        enabled = bool(getattr(ctx.config, "kev_refresh_enabled", False))
+
+        if enabled and not path.is_file():
+            if ctx.dry_run:
+                ctx.evidence.audit(actor=self.name, action="kev.refresh", target="*",
+                                   detail={"url": url, "path": str(path), "count": 0,
+                                           "skipped": "dry-run"})
+            else:
+                count = refresh_kev_cache(self._http, url, path)
+                ctx.evidence.audit(actor=self.name, action="kev.refresh", target="*",
+                                   detail={"url": url, "path": str(path), "count": count})
+
+        cves = load_kev_cves(path)
+        if cves:
+            ctx.evidence.audit(actor=self.name, action="kev.loaded", target="*",
+                               detail={"count": len(cves), "path": str(path)})
+        else:
+            ctx.evidence.audit(actor=self.name, action="kev.skipped", target="*",
+                               detail={"path": str(path),
+                                       "reason": "cache missing or unreadable; "
+                                                 "seed list only"})
+        return cves
 
     # ---------- client wiring ----------
 
@@ -454,11 +644,12 @@ class TriagePlugin(SaberPlugin):
 
     # ---------- exploitability scoring ----------
 
-    def _score_all(self, findings: list[dict[str, Any]]) -> dict[int, Exploitability]:
+    def _score_all(self, findings: list[dict[str, Any]],
+                   kev_cves: tuple[str, ...] = ()) -> dict[int, Exploitability]:
         """Score every finding once: the model path needs the signals in its
         prompt, the fallback path needs them for ordering."""
         return {
-            f["id"]: score_exploitability(f, findings, self.known_cves)
+            f["id"]: score_exploitability(f, findings, self.known_cves, kev_cves)
             for f in findings
         }
 
@@ -603,6 +794,10 @@ class TriagePlugin(SaberPlugin):
 
     def run(self, targets: list[str], ctx: ModuleContext) -> dict[str, Any]:
         results: list[dict[str, Any]] = []
+        # The KEV cache extends the known-exploited ids (never the banner
+        # tokens) from a local file. It is loaded once per run — outside the
+        # scoring loop, which stays offline and deterministic.
+        kev_cves = self._load_kev(ctx)
         for target in targets:
             findings = ctx.evidence.findings_for(target)
             if not findings:
@@ -615,7 +810,7 @@ class TriagePlugin(SaberPlugin):
 
             # Scoring is offline and deterministic, so it happens in every mode
             # — including dry_run, where the model is never prompted.
-            scored = self._score_all(findings)
+            scored = self._score_all(findings, kev_cves)
             ctx.evidence.audit(actor="triage", action="triage.scored", target=target,
                                detail={str(fid): round(e.score, 2) for fid, e in scored.items()})
 
