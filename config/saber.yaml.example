@@ -141,6 +141,16 @@ modules:
     sqlmap_tamper: ""     # e.g. "space2comment"
     sqlmap_timeout_sec: 1200
 
+  # Exploit: online credential guessing. Two-stage: -e nsr first (empty /
+  # same-as-login / reversed — three quiet guesses), then an optional
+  # wordlist. `-f` stops at the first hit. max_attempts truncates the
+  # wordlist so the cap is enforced, and lockout-prone ports (445/3389/389)
+  # skip the wordlist stage entirely.
+  hydra:
+    hydra_binary: null     # null → hydra on PATH or tools/hydra/hydra.exe
+    hydra_timeout_sec: 600
+    hydra_wordlist: ""     # empty → only the -e nsr pattern stage runs
+    hydra_max_attempts: 0  # 0 = no cap beyond the wordlist itself
   # --- Capture (phase 5) -------------------------------------------------
   # Active: records a pcap per target with tshark. Needs Npcap + admin on
   # Windows; on failure the error tells you which is missing.

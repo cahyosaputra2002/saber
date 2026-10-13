@@ -63,6 +63,8 @@ DEFAULT_CONFIG = {
                     "max_pages": 5},   # NAME of the env var, never the token
         "sqlmap": {"binary": None, "level": 1, "risk": 1,
                    "timeout_sec": 1200, "tamper": ""},
+        "hydra": {"binary": None, "timeout_sec": 600, "wordlist": "",
+                  "max_attempts": 0},   # 0 = no cap beyond the wordlist
         "capture": {"binary": None, "interface": "", "duration_sec": 60,
                     "filter": "", "outdir": "captures"},
         "mimikatz": {"binary": None, "mode": "msf",
@@ -139,6 +141,10 @@ class GuardrailConfig:
     sqlmap_risk: int = 1
     sqlmap_timeout_sec: int = 1200
     sqlmap_tamper: str = ""
+    hydra_binary: str | None = None
+    hydra_timeout_sec: int = 600
+    hydra_wordlist: str = ""
+    hydra_max_attempts: int = 0
     capture_binary: str | None = None
     capture_interface: str = ""
     capture_duration_sec: int = 60
@@ -210,6 +216,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     xray_mod = mods.get("xray") or {}
     ghrecon_mod = mods.get("ghrecon") or {}
     sqlmap_mod = mods.get("sqlmap") or {}
+    hydra_mod = mods.get("hydra") or {}
     capture_mod = mods.get("capture") or {}
     mimikatz_mod = mods.get("mimikatz") or {}
     burp_mod = mods.get("burp") or {}
@@ -263,6 +270,10 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         sqlmap_risk=int(sqlmap_mod.get("risk", DEFAULT_CONFIG["modules"]["sqlmap"]["risk"])),
         sqlmap_timeout_sec=int(sqlmap_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["sqlmap"]["timeout_sec"])),
         sqlmap_tamper=str(sqlmap_mod.get("tamper", DEFAULT_CONFIG["modules"]["sqlmap"]["tamper"])),
+        hydra_binary=hydra_mod.get("binary", DEFAULT_CONFIG["modules"]["hydra"]["binary"]),
+        hydra_timeout_sec=int(hydra_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["hydra"]["timeout_sec"])),
+        hydra_wordlist=str(hydra_mod.get("wordlist", DEFAULT_CONFIG["modules"]["hydra"]["wordlist"])),
+        hydra_max_attempts=int(hydra_mod.get("max_attempts", DEFAULT_CONFIG["modules"]["hydra"]["max_attempts"])),
         capture_binary=capture_mod.get("binary", DEFAULT_CONFIG["modules"]["capture"]["binary"]),
         capture_interface=str(capture_mod.get("interface", DEFAULT_CONFIG["modules"]["capture"]["interface"])),
         capture_duration_sec=int(capture_mod.get("duration_sec", DEFAULT_CONFIG["modules"]["capture"]["duration_sec"])),
