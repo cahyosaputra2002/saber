@@ -39,6 +39,10 @@ DEFAULT_CONFIG = {
             "llm_api_key_env": "SABER_LLM_API_KEY",
             "llm_timeout_sec": 60,
             "llm_max_tokens": 2048,
+            # CISA KEV catalog: opt-in refresh, offline scoring otherwise.
+            "kev_url": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+            "kev_cache_path": "data/kev_cves.json",
+            "kev_refresh_enabled": False,
         },
         "exploit": {"msfrpc_host": "127.0.0.1", "msfrpc_port": 55552,
                     "msfrpc_ssl": True, "msfrpc_password": "msf",
@@ -71,6 +75,17 @@ DEFAULT_CONFIG = {
                      "port": 8729,          # 8729 api-ssl | 8728 plaintext
                      "plaintext": False,    # true → 8728, credentials in clear text
                      "timeout_sec": 15},
+        "rdns": {
+            # Passive: queries ip.thc.org, never the target. The throttle is
+            # hard-coded by the upstream service (250 burst, 0.5/s sustained).
+            "base_url": "https://ip.thc.org",
+            "max_results": 100,       # the `l` parameter, capped upstream
+            "max_pages": 5,           # pagination via ?p=<token>
+            "rate_per_sec": 0.5,
+            "burst": 250,
+            "timeout_sec": 30,
+            "user_agent": "saber-rdns/1.0 (+authorized-use)",
+        },
     },
 }
 
@@ -142,6 +157,18 @@ class GuardrailConfig:
     routeros_port: int = 8729        # 8729 api-ssl | 8728 plaintext
     routeros_plaintext: bool = False
     routeros_timeout_sec: int = 15
+    # --- CISA KEV triage enrichment (offline by default) ------------------
+    kev_url: str = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+    kev_cache_path: str = "data/kev_cves.json"
+    kev_refresh_enabled: bool = False
+    # --- rDNS passive enrichment (ip.thc.org) -----------------------------
+    rdns_base_url: str = "https://ip.thc.org"
+    rdns_max_results: int = 100
+    rdns_max_pages: int = 5
+    rdns_rate_per_sec: float = 0.5
+    rdns_burst: int = 250
+    rdns_timeout_sec: int = 30
+    rdns_user_agent: str = "saber-rdns/1.0 (+authorized-use)"
 
     def warnings(self) -> list[str]:
         """Soft warnings shown at startup. Empty when all defaults are kept."""
@@ -187,6 +214,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     mimikatz_mod = mods.get("mimikatz") or {}
     burp_mod = mods.get("burp") or {}
     routeros_mod = mods.get("routeros") or {}
+    rdns_mod = mods.get("rdns") or {}
 
     return GuardrailConfig(
         enabled=bool(br.get("enabled", DEFAULT_CONFIG["guardrails"]["blast_radius"]["enabled"])),
@@ -252,4 +280,14 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         routeros_port=int(routeros_mod.get("port", DEFAULT_CONFIG["modules"]["routeros"]["port"])),
         routeros_plaintext=bool(routeros_mod.get("plaintext", DEFAULT_CONFIG["modules"]["routeros"]["plaintext"])),
         routeros_timeout_sec=int(routeros_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["routeros"]["timeout_sec"])),
+        kev_url=str(triage_mod.get("kev_url", DEFAULT_CONFIG["modules"]["triage"]["kev_url"])),
+        kev_cache_path=str(triage_mod.get("kev_cache_path", DEFAULT_CONFIG["modules"]["triage"]["kev_cache_path"])),
+        kev_refresh_enabled=bool(triage_mod.get("kev_refresh_enabled", DEFAULT_CONFIG["modules"]["triage"]["kev_refresh_enabled"])),
+        rdns_base_url=str(rdns_mod.get("base_url", DEFAULT_CONFIG["modules"]["rdns"]["base_url"])),
+        rdns_max_results=int(rdns_mod.get("max_results", DEFAULT_CONFIG["modules"]["rdns"]["max_results"])),
+        rdns_max_pages=int(rdns_mod.get("max_pages", DEFAULT_CONFIG["modules"]["rdns"]["max_pages"])),
+        rdns_rate_per_sec=float(rdns_mod.get("rate_per_sec", DEFAULT_CONFIG["modules"]["rdns"]["rate_per_sec"])),
+        rdns_burst=int(rdns_mod.get("burst", DEFAULT_CONFIG["modules"]["rdns"]["burst"])),
+        rdns_timeout_sec=int(rdns_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["rdns"]["timeout_sec"])),
+        rdns_user_agent=str(rdns_mod.get("user_agent", DEFAULT_CONFIG["modules"]["rdns"]["user_agent"])),
     )

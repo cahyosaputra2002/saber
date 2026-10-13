@@ -55,7 +55,7 @@ python -m saber scan 10.10.14.1 --scope-file scope.yaml [opsi]
 | `--dry-run` / `--no-dry-run` | `no-dry-run` | Catat intent tanpa kirim traffic |
 | `--yes` / `--no-yes` | `no-yes` | Auto-confirm setiap exploit (guardrail SOFT) |
 
-Setiap modul punya `risk_level`: `passive` (recon, triage, ghrecon), `active`
+Setiap modul punya `risk_level`: `passive` (recon, triage, ghrecon, rdns), `active`
 (vulnscan, nmap, nikto, gobuster, webexplore, xray, capture, burp, routeros), `exploit`
 (exploit, sqlmap, mimikatz). Hasil direkam ke `saber.db` (audit log append-only
 + sha256 hash).
@@ -90,6 +90,7 @@ ada — jalankan `scan` dulu.
 | `mimikatz` | exploit | Post-ex: ekstrak kredensial LSASS (direct atau via session MSF) | `mimikatz.exe` (manual) |
 | `burp` | active | Scan via Burp Suite Pro REST API (launch + poll + issues) | Burp Pro berjalan + API key |
 | `routeros` | active | Audit konfigurasi MikroTik RouterOS (read-only, sara-style) | akun RouterOS + `ip service` api-ssl |
+| `rdns` | passive | Reverse-DNS enrichment: hostname per IP/CIDR via ip.thc.org | tidak ada (query ke ip.thc.org) |
 
 ### `recon`
 
@@ -129,6 +130,18 @@ python -m saber scan 10.10.14.1 --modules vulnscan,triage
 
 Tanpa LLM endpoint, ranking pakai urutan exploitability dulu, lalu severity
 (info pengguna: `deterministic ranking (model unavailable)`).
+
+**CISA KEV catalog (opsional).** Daftar known-exploited bisa diperluas dengan
+feed resmi CISA. Scoring tetap offline: refresh adalah langkah eksplisit yang
+harus di-enable (`modules.triage.kev_refresh_enabled`, default `false`) dan
+menulis cache lokal (`data/kev_cves.json`); scoring hanya membaca cache. Refresh
+gagal → scoring tetap jalan dengan seed bawaan. Aktifkan sekali:
+
+```yaml
+modules:
+  triage:
+    kev_refresh_enabled: true   # fetch sekali saat triage berikutnya, lalu false lagi
+```
 
 ### `exploit`
 
@@ -298,6 +311,33 @@ jadi audit-log entry (`routeros.login_failed` / `routeros.connect_failed` /
 python -m saber scan 10.10.14.1 --modules routeros --dry-run   # lihat menu yang dibaca
 python -m saber scan 10.10.14.1 --modules routeros
 ```
+
+### `rdns`
+
+Reverse-DNS enrichment: untuk setiap IP (atau CIDR yang di-expand), tanya
+database domain publik ip.thc.org (6+ miliar domain) dan rekam hostname yang
+terkait. **Passif terhadap target** — tidak ada packet yang pernah dikirim ke
+sistem yang diaudit; semua query ke ip.thc.org.
+
+**Tradeoff privasi yang wajib diketahui:** query ini mengungkapkan alamat IP
+yang Tuan selidiki ke pihak ketiga (ip.thc.org). Itu dicatat di audit log
+sebagai `thirdparty.disclosure` di awal setiap run. Untuk engagement yang
+harus benar-benar stealth, jangan pakai modul ini.
+
+Rate limit layanan: 250 request burst, 0.5/detik sustained — modul men-throttle
+sendiri (audit `rate.limit.wait`). CIDR `/24` = ~256 query = **~9 menit**
+minimum pada sustained rate. Pagination via `?p=<token>` di-cap oleh
+`modules.rdns.max_pages`.
+
+```bash
+python -m saber scan 10.10.14.1 --modules rdns --dry-run    # lihat rencana query
+python -m saber scan 10.10.14.0/24 --modules rdns
+```
+
+Hasil: finding severity `info` per IP berisi daftar hostname + metadata
+ASN/Org. IP tanpa hostname tetap direkam (supaya operator tahu IP itu sepi),
+kecuali response error/rate-limit — itu jadi result dengan field `error`,
+bukan finding.
 
 ## Bentuk target yang diterima
 

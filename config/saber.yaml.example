@@ -42,6 +42,13 @@ modules:
     llm_api_key_env: SABER_LLM_API_KEY
     llm_timeout_sec: 60
     llm_max_tokens: 2048
+    # CISA KEV catalog extends the known-exploited CVE list used in scoring.
+    # Scoring stays offline: this only fetches the feed into a local cache
+    # (data/kev_cves.json) when explicitly enabled. Turn it on once, run
+    # triage, then set it back to false.
+    kev_refresh_enabled: false
+    # kev_url: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+    # kev_cache_path: data/kev_cves.json
 
   # --- Exploit (phase 3) -------------------------------------------------
   # Drives msfrpcd running in WSL2. WSL2 forwards 127.0.0.1 to Windows
@@ -164,3 +171,18 @@ modules:
     burp_api_key_env: SABER_BURP_API_KEY
     burp_timeout_sec: 60    # poll interval
     burp_scan_timeout_sec: 1800
+
+
+  # --- rDNS enrichment (phase 6) ----------------------------------------
+  # Passive against the TARGET: queries the ip.thc.org public domain database
+  # (6B+ domains), never the target itself. This DOES disclose the IPs you
+  # investigate to a third party — audited as thirdparty.disclosure. Leave
+  # this section out entirely to accept all defaults below.
+  rdns:
+    rdns_base_url: "https://ip.thc.org"
+    rdns_max_results: 100   # the `l` parameter, capped upstream
+    rdns_max_pages: 5       # pagination via ?p=<token>
+    rdns_rate_per_sec: 0.5  # service rate limit; the module self-throttles
+    rdns_burst: 250
+    rdns_timeout_sec: 30
+    rdns_user_agent: "saber-rdns/1.0 (+authorized-use)"

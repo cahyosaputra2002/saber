@@ -27,6 +27,7 @@ _MODULES = [
     "saber.plugins.sqlmap", "saber.plugins.capture", "saber.plugins.mimikatz",
     "saber.plugins.burp",
     "saber.plugins.routeros",
+    "saber.plugins.rdns",
 ]
 
 

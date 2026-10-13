@@ -32,6 +32,7 @@ same `risk_level` contract and hermetic tests.
 | `saber/core/binary.py` | Generic external binary resolver + subprocess runner (arg → env → `tools/` → PATH) |
 | `saber/core/http.py` | Injectable HTTP provider (urllib) for API-driven plugins — ghrecon, burp |
 | `saber/plugins/nmap.py` … `burp.py` | Ten phase-5 tool wrappers — nmap, nikto, gobuster, webexplore, xray, ghrecon, sqlmap, capture, mimikatz, burp |
+| `saber/plugins/rdns.py` | Passive rDNS enrichment — hostname lookup per IP/CIDR via ip.thc.org (throttled to the service limit) |
 
 ## Guardrail policy
 
