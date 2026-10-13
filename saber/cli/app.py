@@ -28,6 +28,7 @@ _MODULES = [
     "saber.plugins.burp",
     "saber.plugins.routeros",
     "saber.plugins.rdns",
+    "saber.plugins.hydra",
 ]
 
 
@@ -121,9 +122,19 @@ def scan(
         typer.echo(f"[i] available: {', '.join(registry.names())}")
         raise typer.Exit(code=2)
 
+    confirmed = dry_run or yes or cfg.yes_mode
     for name in requested:
-        typer.echo(f"[+] running module: {name}")
+        plugin = registry.get(name)
+        if plugin and plugin.risk_level == "exploit" and not confirmed:
+            typer.echo(f"[!] {name} is an exploit module — it can break the "
+                       f"target (lockouts, data changes).")
+            if not typer.confirm(f"Run {name} against {len(allowed)} in-scope "
+                                 f"target(s)?", default=False):
+                typer.echo(f"    [i] skipping {name} (not confirmed)")
+                continue
+            confirmed = True
         out = registry.run(name, allowed, ctx)
+        typer.echo(f"[+] running module: {name}")
         if out.get("error"):
             typer.echo(f"    [!] {out['error']}")
         if not out.get("results") and not out.get("error"):

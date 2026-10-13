@@ -57,8 +57,12 @@ python -m saber scan 10.10.14.1 --scope-file scope.yaml [opsi]
 
 Setiap modul punya `risk_level`: `passive` (recon, triage, ghrecon, rdns), `active`
 (vulnscan, nmap, nikto, gobuster, webexplore, xray, capture, burp, routeros), `exploit`
-(exploit, sqlmap, mimikatz). Hasil direkam ke `saber.db` (audit log append-only
+(exploit, sqlmap, hydra, mimikatz). Hasil direkam ke `saber.db` (audit log append-only
 + sha256 hash).
+
+Modul `exploit` meminta konfirmasi interaktif sebelum jalan ("Run X against N
+in-scope target(s)?"), kecuali kalau `--yes`, `--dry-run`, atau `yes_mode` di
+config aktif. Jawab `n` untuk skip modul itu tanpa menghentikan scan.
 
 ### `report` — hasilkan laporan engagement
 
@@ -252,6 +256,24 @@ fingerprint DBMS jadi finding `info`. Bisa dump data — tetap pakai
 ```bash
 python -m saber scan 10.10.14.1 --modules sqlmap --dry-run  # lihat dulu
 python -m saber scan 10.10.14.1 --modules sqlmap
+```
+
+### `hydra`
+
+Exploit: brute force credential online via binary THC-Hydra. Dua tahap:
+`-e nsr` dulu (password kosong / sama dengan login / login terbalik — tiga
+tebakan cepat), baru wordlist kalau itu gagal. `-f` berhenti di kredensial
+pertama yang valid. `hydra_max_attempts` memotong wordlist di disk jadi cap-nya
+benar-benar dienforce, dan port lockout-prone (445/3389/389) melewatkan tahap
+wordlist sama sekali. Password yang ditemukan tidak pernah dicetak — evidence
+hanya menyimpan hash sha256-16.
+
+Target: `hydra://<service>:<port>@<host>` (mis. `hydra://ssh:22@10.10.14.1`),
+atau host biasa dengan `service` dari config.
+
+```bash
+python -m saber scan hydra://ssh:22@10.10.14.1 --modules hydra --dry-run
+python -m saber scan hydra://ssh:22@10.10.14.1 --modules hydra --yes
 ```
 
 ### `capture`
