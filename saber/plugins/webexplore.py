@@ -1,0 +1,485 @@
+"""WebExplore plugin — pure-python web crawler/spider.
+
+Maps a web application's attack surface from inside the scope gate: discovers
+endpoints, forms and their parameters, sensitive query parameters, leaked HTML
+comments, robots.txt / sitemap.xml entries, technology fingerprints and
+directory listings.
+
+Every fetch goes through the injectable HttpProvider (tests never touch the
+wire) and every target goes through ctx.scope.check() first. HTML is parsed
+with the stdlib HTMLParser — never regex — so malformed markup is not silently
+missed.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+from typing import Any
+from urllib.parse import parse_qs, urljoin, urlsplit
+
+from ..core.evidence import Finding
+from ..core.http import HttpProvider, RealHttp
+from ..core.net import NetworkProvider, RealNetwork
+from ..core.plugin import ModuleContext, SaberPlugin
+
+# Query-parameter names that should never ride along in a URL unnoticed.
+SENSITIVE_PARAMS = frozenset({
+    "token", "key", "password", "secret", "session", "api_key", "passwd", "pwd",
+})
+
+# Words that make an HTML comment worth a second look.
+SENSITIVE_COMMENT_WORDS = frozenset({
+    "password", "secret", "token", "key", "todo", "fixme", "debug",
+})
+
+# Response headers that fingerprint the stack.
+TECH_HEADERS = ("Server", "X-Powered-By", "X-AspNet-Version")
+
+ROBOTS_PATH = "/robots.txt"
+SITEMAP_PATH = "/sitemap.xml"
+
+
+@dataclass
+class Endpoint:
+    """One discovered endpoint (path + HTTP method)."""
+
+    path: str
+    method: str = "GET"
+    params: list[str] = field(default_factory=list)
+    depth: int = 0
+    status: int = 0
+    url: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "method": self.method,
+            "params": self.params,
+            "depth": self.depth,
+            "status": self.status,
+            "url": self.url,
+        }
+
+
+@dataclass
+class CrawlState:
+    """Mutable bookkeeping for one target's BFS."""
+
+    visited: set[str] = field(default_factory=set)
+    endpoints: dict[tuple[str, str], Endpoint] = field(default_factory=dict)
+    queue: deque[tuple[str, int]] = field(default_factory=deque)
+    sensitive_params: set[str] = field(default_factory=set)
+    findings: int = 0
+    pages_fetched: int = 0
+
+
+class _PageParser(HTMLParser):
+    """Harvest links, forms, scripts, stylesheets and comments from one page."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: list[str] = []
+        self.forms: list[dict[str, Any]] = []
+        self.scripts: list[str] = []
+        self.styles: list[str] = []
+        self.comments: list[str] = []
+        self._form: dict[str, Any] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = {k: (v or "") for k, v in attrs}
+        if tag == "a":
+            if a.get("href"):
+                self.links.append(a["href"])
+        elif tag == "form":
+            self._form = {
+                "action": a.get("action", ""),
+                "method": (a.get("method") or "get").lower(),
+                "params": [],
+                "password": False,
+                "username": False,
+            }
+            self.forms.append(self._form)
+        elif tag in ("input", "select", "textarea"):
+            if self._form is None:
+                return  # stray field outside any form
+            name = a.get("name")
+            if name:
+                self._form["params"].append(name)
+                low = name.lower()
+                if "user" in low or "login" in low or "email" in low:
+                    self._form["username"] = True
+            if (a.get("type") or "").lower() == "password":
+                self._form["password"] = True
+        elif tag == "script":
+            if a.get("src"):
+                self.scripts.append(a["src"])
+        elif tag == "link":
+            if a.get("href"):
+                self.styles.append(a["href"])
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            self._form = None
+
+    def handle_comment(self, data: str) -> None:
+        self.comments.append(data)
+
+
+class _LocParser(HTMLParser):
+    """Pull <loc> URLs out of a sitemap."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.locs: list[str] = []
+        self._buf: list[str] = []
+        self._in_loc = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "loc":
+            self._in_loc = True
+            self._buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "loc" and self._in_loc:
+            self.locs.append("".join(self._buf).strip())
+            self._in_loc = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_loc:
+            self._buf.append(data)
+
+
+def _strip_fragment(url: str) -> str:
+    """Normalize a URL for dedupe: drop the fragment, keep the query."""
+    return url.split("#", 1)[0].strip()
+
+
+def _same_host(url: str, base_url: str) -> bool:
+    """Hostname comparison (port-insensitive) — the crawler never leaves home."""
+    try:
+        return (urlsplit(url).hostname or "").lower() == (
+            urlsplit(base_url).hostname or "").lower()
+    except ValueError:
+        return False
+
+
+class WebExplorePlugin(SaberPlugin):
+    name = "webexplore"
+    risk_level = "active"   # sends HTTP requests at the target
+
+    # Sentinel distinguishes "caller passed the default" from "took the
+    # default": config only overrides the latter (exploit.py's _explicit idea).
+    _UNSET: Any = object()
+
+    def __init__(self, max_depth: Any = _UNSET, max_pages: Any = _UNSET,
+                 timeout_sec: Any = _UNSET,
+                 http: HttpProvider | None = None,
+                 net: NetworkProvider | None = None) -> None:
+        """`http`/`net` are injected so tests run without a network. Depth,
+        page budget and timeout fall back to GuardrailConfig unless set here."""
+        self._explicit = not (max_depth is self._UNSET
+                              and max_pages is self._UNSET
+                              and timeout_sec is self._UNSET)
+        self.max_depth = 2 if max_depth is self._UNSET else int(max_depth)
+        self.max_pages = 50 if max_pages is self._UNSET else int(max_pages)
+        self.timeout_sec = 15 if timeout_sec is self._UNSET else int(timeout_sec)
+        self.http: HttpProvider = http if http is not None else RealHttp()
+        self.net: NetworkProvider = net if net is not None else RealNetwork()
+
+    # ---------- helpers ----------
+
+    def _record(self, ctx: ModuleContext, target: str, state: CrawlState,
+                severity: str, title: str, evidence: dict[str, Any]) -> None:
+        ctx.evidence.record_finding(Finding(
+            module=self.name, target=target, severity=severity,
+            title=title, evidence=evidence,
+        ))
+        state.findings += 1
+
+    def _probe_scheme(self, host: str, ips: list[str]) -> str:
+        """https when 443 speaks TLS, else http when 80 answers, else https as
+        one honest best effort at a dark box."""
+        for ip in ips:
+            if self.net.tls_handshake(host, ip, 443, timeout=3.0):
+                return "https"
+        for ip in ips:
+            if self.net.tcp_connect(ip, 80, timeout=3.0):
+                return "http"
+        return "https"
+
+    def _enqueue(self, state: CrawlState, base_url: str, url: str,
+                 depth: int, ctx: ModuleContext, target: str) -> None:
+        url = _strip_fragment(url)
+        if not url:
+            return
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return
+        if parts.scheme not in ("http", "https"):
+            return
+        if not _same_host(url, base_url):
+            ctx.evidence.audit(actor=self.name, action="cross_host.skipped",
+                               target=target, detail={"url": url})
+            return
+        if depth > self.max_depth or url in state.visited:
+            return
+        state.queue.append((url, depth))
+
+    def _add_endpoint(self, ctx: ModuleContext, target: str, state: CrawlState,
+                      url: str, path: str, method: str, params: list[str],
+                      depth: int, status: int) -> None:
+        key = (method.upper(), path)
+        if key in state.endpoints:
+            return
+        endpoint = Endpoint(path=path, method=method.upper(),
+                            params=sorted(set(params)), depth=depth,
+                            status=status, url=url)
+        state.endpoints[key] = endpoint
+        self._record(ctx, target, state, "info",
+                     f"endpoint: {path} ({endpoint.method})",
+                     {"url": url, "method": endpoint.method, "depth": depth,
+                      "status": status, "params": endpoint.params})
+
+    # ---------- per-page harvesting ----------
+
+    def _harvest_links(self, url: str, depth: int, base_url: str,
+                       parser: _PageParser, ctx: ModuleContext, target: str,
+                       state: CrawlState) -> None:
+        for href in parser.links + parser.scripts + parser.styles:
+            self._enqueue(state, base_url, urljoin(url, href), depth + 1, ctx, target)
+        for form in parser.forms:
+            action = urljoin(url, form["action"] or url)
+            if form["action"] and not _same_host(action, base_url):
+                ctx.evidence.audit(actor=self.name, action="cross_host.skipped",
+                                   target=target, detail={"url": action})
+                continue
+            self._enqueue(state, base_url, action, depth + 1, ctx, target)
+            params = list(form["params"])
+            self._add_endpoint(ctx, target, state, action,
+                               urlsplit(action).path or "/",
+                               form["method"], params, depth, 0)
+            if form["password"] or form["username"]:
+                self._record(ctx, target, state, "low",
+                             f"login form at {action}",
+                             {"url": action, "method": form["method"],
+                              "params": sorted(set(params)),
+                              "password_field": form["password"]})
+
+    def _harvest_comments(self, url: str, parser: _PageParser,
+                          ctx: ModuleContext, target: str,
+                          state: CrawlState) -> None:
+        seen: set[str] = set()
+        for comment in parser.comments:
+            low = comment.lower()
+            if not any(word in low for word in SENSITIVE_COMMENT_WORDS):
+                continue
+            snippet = comment.strip()[:200]
+            if snippet in seen:
+                continue
+            seen.add(snippet)
+            # Only the snippet — a comment can carry live credentials.
+            self._record(ctx, target, state, "low",
+                         f"html comment may leak info at {url}",
+                         {"url": url, "snippet": snippet})
+
+    def _harvest_robots(self, url: str, root: str, body: str, status: int,
+                        ctx: ModuleContext, target: str,
+                        state: CrawlState) -> None:
+        disallow: list[str] = []
+        sitemaps: list[str] = []
+        for raw in body.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            key, _, val = line.partition(":")
+            key, val = key.strip().lower(), val.strip()
+            if key == "disallow" and val:
+                disallow.append(val)
+            elif key == "sitemap" and val:
+                sitemaps.append(val)
+        self._record(ctx, target, state, "info", "robots.txt present",
+                     {"url": url, "status": status,
+                      "disallow_entries": len(disallow),
+                      "sitemap_present": bool(sitemaps)})
+        for path in disallow:
+            self._enqueue(state, f"{root}/", urljoin(root, path), 0, ctx, target)
+        for sitemap in sitemaps:
+            self._enqueue(state, f"{root}/", sitemap, 0, ctx, target)
+
+    def _harvest_sitemap(self, url: str, body: str, status: int,
+                         ctx: ModuleContext, target: str,
+                         state: CrawlState) -> None:
+        parser = _LocParser()
+        parser.feed(body)
+        parser.close()
+        self._record(ctx, target, state, "info", "sitemap.xml present",
+                     {"url": url, "status": status,
+                      "urls": len(parser.locs)})
+        for loc in parser.locs:
+            self._enqueue(state, url, loc, 0, ctx, target)
+
+    def _process_page(self, url: str, depth: int, status: int, body: str,
+                      headers: dict[str, str], base_url: str, root: str,
+                      ctx: ModuleContext, target: str,
+                      state: CrawlState) -> None:
+        parts = urlsplit(url)
+        path = parts.path or "/"
+        params = sorted(parse_qs(parts.query))
+
+        self._add_endpoint(ctx, target, state, url, path, "GET", params,
+                           depth, status)
+
+        # Sensitive query parameter: record the NAME only — never the value,
+        # not even inside the recorded URL — and once per parameter name.
+        for name in params:
+            if name.lower() not in SENSITIVE_PARAMS or name in state.sensitive_params:
+                continue
+            state.sensitive_params.add(name)
+            self._record(ctx, target, state, "medium",
+                         f"sensitive parameter in URL: {name}",
+                         {"param": name,
+                          "url": f"{parts.scheme}://{parts.netloc}{path}",
+                          "depth": depth, "status": status})
+
+        # Technology fingerprint.
+        lower = {k.lower(): v for k, v in headers.items()}
+        for header in TECH_HEADERS:
+            value = lower.get(header.lower())
+            if value:
+                self._record(ctx, target, state, "info",
+                             f"technology fingerprint: {header}: {value}",
+                             {"url": url, "header": header, "value": value})
+
+        # Directory listing is a live attack surface, not a curiosity.
+        if "Index of /" in body:
+            self._record(ctx, target, state, "medium",
+                         f"directory listing at {url}",
+                         {"url": url, "depth": depth, "status": status})
+
+        if parts.path == ROBOTS_PATH and 200 <= status < 300:
+            self._harvest_robots(url, root, body, status, ctx, target, state)
+            return
+        if parts.path == SITEMAP_PATH and 200 <= status < 300:
+            self._harvest_sitemap(url, body, status, ctx, target, state)
+
+        if "<" not in body:
+            return  # not markup — nothing structural to extract
+
+        try:
+            parser = _PageParser()
+            parser.feed(body)
+            parser.close()
+        except Exception as exc:  # a broken page must not kill the crawl
+            ctx.evidence.audit(actor=self.name, action="parse.error",
+                               target=target,
+                               detail={"url": url, "error": str(exc)})
+            return
+
+        self._harvest_links(url, depth, base_url, parser, ctx, target, state)
+        self._harvest_comments(url, parser, ctx, target, state)
+
+    # ---------- crawl ----------
+
+    def _crawl(self, base_url: str, target: str,
+               ctx: ModuleContext) -> dict[str, Any]:
+        state = CrawlState()
+        base_parts = urlsplit(base_url)
+        root = f"{base_parts.scheme}://{base_parts.netloc}"
+
+        self._enqueue(state, base_url, base_url, 0, ctx, target)
+        self._enqueue(state, base_url, f"{root}{ROBOTS_PATH}", 0, ctx, target)
+        self._enqueue(state, base_url, f"{root}{SITEMAP_PATH}", 0, ctx, target)
+
+        while state.queue and state.pages_fetched < self.max_pages:
+            url, depth = state.queue.popleft()
+            if url in state.visited:
+                continue
+            state.visited.add(url)
+
+            try:
+                resp = self.http.get(url, timeout=float(self.timeout_sec))
+            except Exception as exc:  # a flaky provider must not kill the crawl
+                ctx.evidence.audit(actor=self.name, action="webexplore.fetch",
+                                   target=target,
+                                   detail={"url": url, "depth": depth,
+                                           "error": str(exc)})
+                state.pages_fetched += 1
+                continue
+
+            state.pages_fetched += 1
+            ctx.evidence.audit(actor=self.name, action="webexplore.fetch",
+                               target=target,
+                               detail={"url": url, "status": resp.status,
+                                       "depth": depth})
+            if resp.error:
+                continue  # 4xx/5xx/connection failure: skip the page, move on
+
+            self._process_page(url, depth, resp.status, resp.body,
+                               resp.headers, base_url, root, ctx, target, state)
+
+        return {
+            "target": target,
+            "base_url": base_url,
+            "pages_fetched": state.pages_fetched,
+            "endpoints": [e.to_dict() for e in
+                          sorted(state.endpoints.values(),
+                                 key=lambda e: (e.path, e.method))],
+            "findings_count": state.findings,
+        }
+
+    # ---------- main ----------
+
+    def run(self, targets: list[str], ctx: ModuleContext) -> dict[str, Any]:
+        # Constructor args win; otherwise saber.yaml does.
+        if not self._explicit:
+            self.max_depth = ctx.config.webexplore_max_depth
+            self.max_pages = ctx.config.webexplore_max_pages
+            self.timeout_sec = ctx.config.webexplore_timeout_sec
+
+        results: list[dict[str, Any]] = []
+        for target in targets:
+            decision = ctx.scope.check(target)
+            if not decision:
+                ctx.evidence.audit(actor=self.name, action="target.skipped",
+                                   target=target, detail={"reason": decision.reason})
+                continue
+
+            if "://" in target:
+                base_url = _strip_fragment(target)
+            else:
+                scheme = self._probe_scheme(decision.target, decision.resolved)
+                ctx.evidence.audit(actor=self.name, action="scheme.probe",
+                                   target=target,
+                                   detail={"scheme": scheme,
+                                           "resolved": decision.resolved})
+                base_url = f"{scheme}://{target.rstrip('/')}"
+
+            if ctx.dry_run:
+                ctx.evidence.audit(actor=self.name, action="webexplore.dry_run",
+                                   target=target,
+                                   detail={"would_fetch": base_url,
+                                           "max_depth": self.max_depth,
+                                           "max_pages": self.max_pages})
+                results.append({"target": target, "base_url": base_url,
+                                "pages_fetched": 0, "endpoints": [],
+                                "findings_count": 0, "dry_run": True})
+                continue
+
+            try:
+                results.append(self._crawl(base_url, target, ctx))
+            except Exception as exc:  # no target error escapes to the caller
+                ctx.evidence.audit(actor=self.name, action="webexplore.error",
+                                   target=target, detail={"error": str(exc)})
+                results.append({"target": target, "base_url": base_url,
+                                "pages_fetched": 0, "endpoints": [],
+                                "findings_count": 0, "error": str(exc)})
+
+        return {"module": self.name, "results": results}
+
+
+from ..core.registry import registry  # noqa: E402
+
+registry.register(WebExplorePlugin())

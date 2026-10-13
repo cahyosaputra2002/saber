@@ -1,0 +1,431 @@
+"""WebExplore plugin tests — fully hermetic.
+
+FakeHttp answers from a URL -> (status, body, headers) map and StubNet answers
+the scheme probe deterministically. No real connection is ever attempted;
+FakeHttp.get raises if called where it must not be.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from urllib.parse import urlsplit
+
+import pytest
+
+from saber.core import EvidenceStore, ModuleContext, Scope, ScopeGate
+from saber.core.config import GuardrailConfig
+from saber.core.http import HttpResponse
+from saber.plugins.webexplore import WebExplorePlugin
+
+BASE = "http://in-scope.test"
+
+INDEX_HTML = f"""<!DOCTYPE html>
+<html><body>
+  <a href="/about">About</a>
+  <a href="/contact?token=[REDACTED]">Contact</a>
+  <a href="/contact?token=[REDACTED]">Contact again</a>
+  <a href="https://evil.example.com/x">Off-site</a>
+  <a href="#anchor">Anchor</a>
+  <a href="mailto:nobody@example.com">Mail</a>
+  <form action="/login" method="post">
+    <input type="text" name="username">
+    <input type="password" name="password">
+  </form>
+  <form action="/search" method="get">
+    <input name="q">
+  </form>
+  <!-- TODO: remove debug password=[REDACTED] -->
+  <!-- perfectly innocent comment -->
+  <script src="/static/app.js"></script>
+  <link rel="stylesheet" href="/static/style.css">
+</body></html>
+"""
+
+ROBOTS_TXT = """User-agent: *
+Disallow: /admin
+Sitemap: http://in-scope.test/sitemap.xml
+"""
+
+SITEMAP_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>http://in-scope.test/from-sitemap</loc></url>
+</urlset>
+"""
+
+
+class FakeHttp:
+    """Deterministic HTTP stand-in. Unknown URLs are connection failures."""
+
+    def __init__(self, pages: dict[str, tuple[int, str, dict[str, str]]] | None = None,
+                 boom: bool = False) -> None:
+        self.pages = dict(pages or {})
+        self.boom = boom          # True → any get() is a contract violation
+        self.gets: list[str] = []
+
+    def get(self, url: str, headers: dict[str, str] | None = None,
+            timeout: float = 15.0) -> HttpResponse:
+        if self.boom:
+            raise AssertionError(f"webexplore must not fetch in dry-run: {url}")
+        self.gets.append(url)
+        entry = self.pages.get(url)
+        if entry is None:  # fall back to the query-less URL
+            entry = self.pages.get(str(urlsplit(url)._replace(query="").geturl()))
+        if entry is None:
+            return HttpResponse(status=0, url=url, body="",
+                                error="connection refused")
+        status, body, hdrs = entry
+        return HttpResponse(status=status, url=url, body=body, headers=dict(hdrs))
+
+    def post(self, url: str, body: Any = None,
+             headers: dict[str, str] | None = None,
+             timeout: float = 15.0) -> HttpResponse:
+        raise AssertionError(f"webexplore must not POST: {url}")
+
+
+class StubNet:
+    """Deterministic network stand-in for the scheme probe."""
+
+    def __init__(self, tls_ports: set[int] | None = None,
+                 open_ports: dict[str, list[int]] | None = None) -> None:
+        self.tls_ports = set(tls_ports) if tls_ports is not None else {443}
+        self.open_ports = dict(open_ports or {"10.10.14.10": [80]})
+        self.tls_calls: list[tuple[str, int]] = []
+        self.tcp_calls: list[tuple[str, int]] = []
+
+    def resolve(self, host: str) -> list[str]:
+        return ["10.10.14.10"]
+
+    def tcp_connect(self, ip: str, port: int, timeout: float) -> bool:
+        self.tcp_calls.append((ip, port))
+        return port in self.open_ports.get(ip, [])
+
+    def banner_grab(self, ip: str, port: int, timeout: float,
+                    payload: bytes) -> bytes:
+        return b""
+
+    def tls_handshake(self, host: str, ip: str, port: int,
+                      timeout: float) -> str | None:
+        self.tls_calls.append((ip, port))
+        return "TLSv1.3" if port in self.tls_ports else None
+
+
+def _site(**extra: tuple[int, str, dict[str, str]]
+          ) -> dict[str, tuple[int, str, dict[str, str]]]:
+    pages: dict[str, tuple[int, str, dict[str, str]]] = {
+        BASE: (200, INDEX_HTML, {"Server": "nginx/1.25"}),
+        f"{BASE}/about": (200, "<html><body>about</body></html>", {}),
+        f"{BASE}/contact": (200, "<html><body>contact</body></html>", {}),
+        f"{BASE}/login": (200, "<html><body>login</body></html>", {}),
+        f"{BASE}/search": (200, "<html><body>search</body></html>", {}),
+        f"{BASE}/static/app.js": (200, "var x=1;", {}),
+        f"{BASE}/static/style.css": (200, "body{}", {}),
+    }
+    pages.update(extra)
+    return pages
+
+
+def _RESOLVE(host: str) -> list[str]:
+    """Only the engagement host resolves — anything else is out of scope."""
+    return ["10.10.14.10"] if host == "in-scope.test" else []
+
+
+@pytest.fixture
+def ctx(tmp_path) -> ModuleContext:
+    scope = Scope(allow=["in-scope.test", "*.in-scope.test", "10.10.14.0/24"],
+                  deny=["10.10.14.12"])
+    gate = ScopeGate(scope, resolver=_RESOLVE)
+    store = EvidenceStore(tmp_path / "t.db")
+    return ModuleContext(scope=gate, evidence=store, config=GuardrailConfig())
+
+
+def _titles(ctx: ModuleContext, target: str = BASE) -> list[str]:
+    return [f["title"] for f in ctx.evidence.findings_for(target)]
+
+
+def _endpoints(out: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(e["path"], e["method"]) for e in out["results"][0]["endpoints"]]
+
+
+# ---------------------------------------------------------------- dry run
+
+def test_dry_run_never_fetches(ctx: ModuleContext) -> None:
+    """dry_run reports intent only — not a single GET goes out."""
+    http = FakeHttp(boom=True)
+    ctx.dry_run = True
+    plugin = WebExplorePlugin(http=http)
+    out = plugin.run([BASE], ctx)
+
+    assert http.gets == []
+    assert out["results"][0]["dry_run"] is True
+    assert out["results"][0]["base_url"] == BASE
+    audit = ctx.evidence._conn.execute("SELECT action FROM audit_log").fetchall()
+    assert any(r[0] == "webexplore.dry_run" for r in audit)
+
+
+def test_dry_run_audits_what_it_would_fetch(ctx: ModuleContext) -> None:
+    http = FakeHttp(boom=True)
+    ctx.dry_run = True
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    rows = ctx.evidence._conn.execute(
+        "SELECT detail FROM audit_log WHERE action='webexplore.dry_run'"
+    ).fetchall()
+    assert "would_fetch" in rows[0][0]
+
+
+# ----------------------------------------------------------------- scope
+
+def test_skips_out_of_scope_target(ctx: ModuleContext) -> None:
+    http = FakeHttp(_site())
+    plugin = WebExplorePlugin(http=http)
+    out = plugin.run(["8.8.8.8"], ctx)
+
+    assert out["results"] == []
+    assert http.gets == []
+    audit = ctx.evidence._conn.execute("SELECT action FROM audit_log").fetchall()
+    assert any(r[0] == "target.skipped" for r in audit)
+
+
+# ------------------------------------------------------------------- BFS
+
+def test_crawl_discovers_links_and_forms(ctx: ModuleContext) -> None:
+    http = FakeHttp(_site())
+    plugin = WebExplorePlugin(http=http)
+    out = plugin.run([BASE], ctx)
+
+    eps = _endpoints(out)
+    assert ("/about", "GET") in eps
+    assert ("/login", "POST") in eps          # method comes from the form
+    assert ("/search", "GET") in eps
+    assert ("/static/app.js", "GET") in eps
+    assert ("/", "GET") in eps
+    assert out["results"][0]["pages_fetched"] == len(http.gets)
+
+
+def test_crawl_respects_max_depth(ctx: ModuleContext) -> None:
+    pages = _site(**{
+        BASE: (200, '<a href="/about">about</a>', {}),
+        f"{BASE}/about": (200, '<a href="/deep">deep</a>', {}),
+        f"{BASE}/deep": (200, "<html>deep</html>", {}),
+    })
+    http = FakeHttp(pages)
+    plugin = WebExplorePlugin(max_depth=1, http=http)
+    plugin.run([BASE], ctx)
+
+    assert f"{BASE}/about" in http.gets
+    assert f"{BASE}/deep" not in http.gets   # depth 2 > max_depth
+
+
+def test_crawl_respects_max_pages(ctx: ModuleContext) -> None:
+    """The budget caps total fetches, base page included."""
+    pages = _site(**{
+        BASE: (200, '<a href="/a">a</a><a href="/b">b</a><a href="/c">c</a>', {}),
+    })
+    http = FakeHttp(pages)
+    plugin = WebExplorePlugin(max_pages=2, http=http)
+    out = plugin.run([BASE], ctx)
+
+    assert len(http.gets) == 2
+    assert out["results"][0]["pages_fetched"] == 2
+    assert "/a" not in " ".join(http.gets)
+
+
+def test_cross_host_link_is_not_fetched(ctx: ModuleContext) -> None:
+    http = FakeHttp(_site())
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    assert not any("evil.example.com" in u for u in http.gets)
+    audit = ctx.evidence._conn.execute("SELECT action FROM audit_log").fetchall()
+    assert any(r[0] == "cross_host.skipped" for r in audit)
+
+
+def test_endpoints_are_deduplicated(ctx: ModuleContext) -> None:
+    """Two links to /contact with different queries = one endpoint."""
+    http = FakeHttp(_site())
+    plugin = WebExplorePlugin(http=http)
+    out = plugin.run([BASE], ctx)
+
+    paths = [e["path"] for e in out["results"][0]["endpoints"]]
+    assert paths.count("/contact") == 1
+
+
+# -------------------------------------------------------------- findings
+
+def test_login_form_finding(ctx: ModuleContext) -> None:
+    http = FakeHttp(_site())
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    titles = _titles(ctx)
+    assert "login form at http://in-scope.test/login" in titles
+
+
+def test_sensitive_parameter_finding_hides_value(ctx: ModuleContext) -> None:
+    http = FakeHttp(_site())
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    rows = [f for f in ctx.evidence.findings_for(BASE)
+            if f["title"].startswith("sensitive parameter in URL")]
+    assert len(rows) == 1
+    assert rows[0]["severity"] == "medium"
+    assert rows[0]["evidence"]["param"] == "token"
+    # the VALUE must never be recorded — not in the url, not anywhere
+    assert rows[0]["evidence"]["url"] == f"{BASE}/contact"
+    assert "s3cr3t" not in json.dumps(rows[0]["evidence"])
+    assert "letmein" not in json.dumps(rows[0]["evidence"])
+
+
+def test_sensitive_html_comment_finding(ctx: ModuleContext) -> None:
+    http = FakeHttp(_site())
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    rows = [f for f in ctx.evidence.findings_for(BASE)
+            if f["title"].startswith("html comment may leak info")]
+    assert len(rows) == 1
+    assert rows[0]["severity"] == "low"
+    assert "TODO" in rows[0]["evidence"]["snippet"]
+    # full comment is truncated to a 200-char snippet
+    assert len(rows[0]["evidence"]["snippet"]) <= 200
+
+
+def test_technology_fingerprint_finding(ctx: ModuleContext) -> None:
+    http = FakeHttp(_site())
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    titles = _titles(ctx)
+    assert "technology fingerprint: Server: nginx/1.25" in titles
+
+
+def test_directory_listing_finding(ctx: ModuleContext) -> None:
+    pages = _site(**{BASE: (200, "<html>Index of /var/www</html>", {})})
+    http = FakeHttp(pages)
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    rows = [f for f in ctx.evidence.findings_for(BASE)
+            if f["title"].startswith("directory listing")]
+    assert len(rows) == 1
+    assert rows[0]["severity"] == "medium"
+
+
+def test_robots_and_sitemap_are_parsed(ctx: ModuleContext) -> None:
+    pages = _site(**{
+        f"{BASE}/robots.txt": (200, ROBOTS_TXT, {}),
+        f"{BASE}/sitemap.xml": (200, SITEMAP_XML, {}),
+        f"{BASE}/admin": (200, "<html>admin</html>", {}),
+        f"{BASE}/from-sitemap": (200, "<html>from sitemap</html>", {}),
+    })
+    http = FakeHttp(pages)
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    titles = _titles(ctx)
+    assert "robots.txt present" in titles
+    assert "sitemap.xml present" in titles
+    # disallowed path + sitemap URL both become crawl targets
+    assert f"{BASE}/admin" in http.gets
+    assert f"{BASE}/from-sitemap" in http.gets
+
+    robots = [f for f in ctx.evidence.findings_for(BASE)
+              if f["title"] == "robots.txt present"][0]
+    assert robots["evidence"]["disallow_entries"] == 1
+    assert robots["evidence"]["sitemap_present"] is True
+
+
+def test_findings_land_in_evidence_store(ctx: ModuleContext, tmp_path) -> None:
+    """Findings are persisted, not just returned in the result dict."""
+    http = FakeHttp(_site())
+    plugin = WebExplorePlugin(http=http)
+    out = plugin.run([BASE], ctx)
+
+    stored = ctx.evidence.findings_for(BASE)
+    assert len(stored) == out["results"][0]["findings_count"]
+    assert len(stored) > 0
+    assert all(f["module"] == "webexplore" for f in stored)
+
+
+def test_error_page_is_skipped_without_crashing(ctx: ModuleContext) -> None:
+    """A connection failure on a discovered link is audited and moved past."""
+    pages = _site(**{BASE: (200, '<a href="/broken">broken</a>', {})})
+    http = FakeHttp(pages)                    # /broken is not in the map
+    plugin = WebExplorePlugin(http=http)
+    out = plugin.run([BASE], ctx)
+
+    assert f"{BASE}/broken" in http.gets
+    eps = _endpoints(out)
+    assert ("/broken", "GET") not in eps      # never parsed into an endpoint
+    assert out["results"][0]["findings_count"] > 0
+
+
+def test_provider_exception_does_not_kill_crawl(ctx: ModuleContext) -> None:
+    class ExplodingHttp(FakeHttp):
+        def get(self, url, headers=None, timeout=15.0):
+            raise OSError("provider exploded")
+
+    plugin = WebExplorePlugin(http=ExplodingHttp())
+    out = plugin.run([BASE], ctx)
+
+    # base + robots.txt + sitemap.xml all attempted, all survive the explosion
+    assert out["results"][0]["pages_fetched"] == 3
+    audit = ctx.evidence._conn.execute("SELECT action FROM audit_log").fetchall()
+    assert any(r[0] == "webexplore.fetch" for r in audit)
+
+
+# --------------------------------------------------------- scheme probing
+
+def test_scheme_probe_prefers_https(ctx: ModuleContext) -> None:
+    net = StubNet(tls_ports={443})
+    http = FakeHttp({"https://in-scope.test": (200, "<html>hi</html>", {})})
+    plugin = WebExplorePlugin(http=http, net=net)
+    out = plugin.run(["in-scope.test"], ctx)
+
+    assert out["results"][0]["base_url"] == "https://in-scope.test"
+    assert ("10.10.14.10", 443) in net.tls_calls
+
+
+def test_scheme_probe_falls_back_to_http(ctx: ModuleContext) -> None:
+    net = StubNet(tls_ports=set())            # 443 speaks no TLS
+    http = FakeHttp({BASE: (200, "<html>hi</html>", {})})
+    plugin = WebExplorePlugin(http=http, net=net)
+    out = plugin.run(["in-scope.test"], ctx)
+
+    assert out["results"][0]["base_url"] == BASE
+    assert ("10.10.14.10", 80) in net.tcp_calls
+
+
+# --------------------------------------------------------------- config
+
+def test_config_applied_when_not_explicit(ctx: ModuleContext) -> None:
+    """No explicit limits → saber.yaml / GuardrailConfig decides them."""
+    pages = _site(**{
+        BASE: (200, '<a href="/about">about</a>', {}),
+        f"{BASE}/about": (200, '<a href="/deep">deep</a>', {}),
+        f"{BASE}/deep": (200, "<html>deep</html>", {}),
+    })
+    http = FakeHttp(pages)
+    ctx.config.webexplore_max_depth = 0       # base page only
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    assert f"{BASE}/about" not in http.gets
+
+
+def test_explicit_limits_win_over_config(ctx: ModuleContext) -> None:
+    pages = _site(**{
+        BASE: (200, '<a href="/about">about</a>', {}),
+        f"{BASE}/about": (200, '<a href="/deep">deep</a>', {}),
+        f"{BASE}/deep": (200, "<html>deep</html>", {}),
+    })
+    http = FakeHttp(pages)
+    ctx.config.webexplore_max_depth = 0
+    plugin = WebExplorePlugin(max_depth=1, http=http)   # explicit
+    plugin.run([BASE], ctx)
+
+    assert f"{BASE}/about" in http.gets
+    assert f"{BASE}/deep" not in http.gets
