@@ -176,12 +176,18 @@ class FakeRouter:
 
     def __init__(self, menus: dict | None = None, *,
                  challenge: str = CHALLENGE,
-                 login_message: str = "") -> None:
+                 login_message: str = "",
+                 bool_style: str = "v6",
+                 reject_plain: bool = False) -> None:
         self.menus = dict(menus or {})
         self.challenge = challenge
         self.login_message = login_message      # non-empty -> login is rejected
+        # RouterOS before 6.43 accepts only the MD5 response.
+        self.reject_plain = reject_plain
         self.sentences: list[list[str]] = []
         self.logins: list[dict[str, str]] = []
+        # RouterOS 6 wires booleans as yes/no; 7.x uses true/false.
+        self._bool = {"v6": ("yes", "no"), "v7": ("true", "false")}[bool_style]
 
     # -- protocol --------------------------------------------------------
 
@@ -189,12 +195,11 @@ class FakeRouter:
     def _sentence(*words: str) -> bytes:
         return b"".join(encode_word(w.encode()) for w in words) + b"\x00"
 
-    @staticmethod
-    def _wire(value: object) -> str:
+    def _wire(self, value: object) -> str:
         if value is True:
-            return "yes"
+            return self._bool[0]
         if value is False:
-            return "no"
+            return self._bool[1]
         return str(value)
 
     def _attrs(self, attrs: dict) -> list[str]:
@@ -210,14 +215,22 @@ class FakeRouter:
                 if self.challenge is None:
                     return self._sentence("!done")
                 return self._sentence("!done", f"=ret={self.challenge}")
+            if "password" in attrs and self.reject_plain:
+                return (self._sentence("!trap",
+                                      "=message=invalid user name or password (6)")
+                        + self._sentence("!done"))
             if self.login_message:
-                return self._sentence("!trap", f"=message={self.login_message}")
+                # A rejected login ends with !trap followed by a second
+                # !done; leaving that !done in the buffer used to mask the
+                # failure of the retry that followed.
+                return (self._sentence("!trap", f"=message={self.login_message}")
+                        + self._sentence("!done"))
             return self._sentence("!done")
-
         if command.endswith("/print"):
             path = command[1:-len("/print")]
             if path not in self.menus:
-                return self._sentence("!trap", "=message=no such command or directory")
+                return (self._sentence("!trap", "=message=no such command or directory")
+                        + self._sentence("!done"))
             entries = self.menus[path]
             if isinstance(entries, dict):            # settings menu
                 return self._sentence("!done", *self._attrs(entries))
@@ -422,14 +435,15 @@ def test_routeros_reader_rejects_truncated_word() -> None:
 
 
 def test_routeros_login_sends_md5_challenge_response(ctx: ModuleContext) -> None:
-    router = FakeRouter(CLEAN_MENUS)
+    # Pre-6.43 firmware answers the cleartext attempt with !trap, so the MD5
+    # response is the sentence that logs in.
+    router = FakeRouter(CLEAN_MENUS, reject_plain=True)
     _run(ctx, router, password="hunter2")
-    # First /login asks for the challenge, the second carries the response.
-    assert len(router.logins) == 2
-    assert router.logins[1]["name"] == "admin"
-    assert router.logins[1]["response"] == _login_response("hunter2")
+    assert router.logins[1] == {"name": "admin", "password": "hunter2"}
+    assert router.logins[2]["name"] == "admin"
+    assert router.logins[2]["response"] == _login_response("hunter2")
     # The cleartext password never reaches the wire in the challenge flow.
-    assert "password" not in router.logins[1]
+    assert "password" not in router.logins[2]
 
 
 def test_routeros_login_falls_back_to_plain_credentials(ctx: ModuleContext) -> None:
@@ -439,7 +453,10 @@ def test_routeros_login_falls_back_to_plain_credentials(ctx: ModuleContext) -> N
 
 
 def test_routeros_login_challenge_is_validated(ctx: ModuleContext) -> None:
-    router = FakeRouter(CLEAN_MENUS, challenge="no-hex-chars-here")
+    # Only the MD5 fallback ever sees the challenge, so a non-hex =ret=
+    # surfaces from there.
+    router = FakeRouter(CLEAN_MENUS, challenge="no-hex-chars-here",
+                        reject_plain=True)
     _, factory = _run(ctx, router, password="hunter2")
     assert factory.sockets[0].closed is True
     assert "routeros.protocol_error" in _audit_actions(ctx)
@@ -500,6 +517,24 @@ def test_routeros_clean_router_records_no_findings(ctx: ModuleContext) -> None:
     assert out["results"][0]["findings"] == []
     assert "routeros.done" in _audit_actions(ctx)
 
+
+def test_routeros_v7_booleans_are_parsed_not_left_as_strings(ctx: ModuleContext) -> None:
+    # RouterOS 7.x wires booleans as true/false, not yes/no. "false" used to
+    # stay a truthy string, so a hardened router looked like it ran UPnP,
+    # open DNS and cleartext services.
+    out, _ = _run(ctx, FakeRouter(CLEAN_MENUS, bool_style="v7"))
+    assert out["results"][0]["findings"] == []
+
+
+def test_routeros_v7_smb_auto_but_disabled_is_not_a_server(ctx: ModuleContext) -> None:
+    # enabled=auto only listens when the router resolves it to enabled, and
+    # RouterOS 7 reports the outcome in `status`.
+    menus = dict(CLEAN_MENUS)
+    menus["ip/smb"] = {"enabled": "auto", "status": "disabled",
+                       "interfaces": "all"}
+    out, _ = _run(ctx, FakeRouter(menus, bool_style="v7"))
+    found = {f["check_id"] for f in out["results"][0]["findings"]}
+    assert not (found & {"PROTO-007", "PROTO-008", "PROTO-013"})
 
 def test_routeros_snmp_off_skips_community_checks(ctx: ModuleContext) -> None:
     menus = dict(BAD_MENUS)
@@ -716,7 +751,7 @@ def test_routeros_reads_config_when_not_explicit(ctx: ModuleContext) -> None:
     plugin.run([IN_SCOPE], ctx)
     assert factory.calls == [(IN_SCOPE, 8728, 5.0)]
     assert router.logins[1]["name"] == "auditor"
-    assert router.logins[1]["response"] == _login_response("cfg-secret")
+    assert router.logins[1]["password"] == "cfg-secret"
 
 
 def test_routeros_explicit_args_win_over_config(ctx: ModuleContext) -> None:

@@ -145,10 +145,11 @@ class _WordReader:
 
 
 def _convert(value: str) -> Any:
-    """Type a value the way RouterOS sent it: yes/no are booleans, digits are int."""
-    if value == "yes":
+    """Type a value the way RouterOS sent it: booleans are yes/no on RouterOS 6
+    and true/false on RouterOS 7, digits are int."""
+    if value in ("yes", "true"):
         return True
-    if value == "no":
+    if value in ("no", "false"):
         return False
     if value and (value.isdigit() or (value.startswith("-") and value[1:].isdigit())):
         return int(value)
@@ -281,6 +282,20 @@ class RouterOSApi:
             elif kind == "!empty":           # 7.18+: command had no data
                 continue
             elif kind == "!trap":
+                # RouterOS ends the reply with a second !trap + !done sentence
+                # pair. If the !done is left in the buffer, the next command
+                # reads it as its own success — a failed login would then
+                # look successful. Drain it before raising.
+                while True:
+                    tail = self._read_sentence()
+                    if not tail:
+                        continue
+                    if tail[0] == "!done":
+                        break
+                    if tail[0] == "!fatal":
+                        raise RouterOSProtocolError(
+                            str(_parse_attributes(tail[1:]).get("message")
+                                or "fatal"))
                 raise RouterOSTrapError(str(attrs.get("message") or "trap"))
             elif kind == "!fatal":
                 raise RouterOSProtocolError(str(attrs.get("message") or "fatal"))
@@ -290,28 +305,40 @@ class RouterOSApi:
     # -- login -----------------------------------------------------------
 
     def _login(self) -> None:
-        """Log in. RouterOS 6.43+ answers /login without a challenge and expects
-        the password in the same sentence; older firmware sends =ret= and
-        expects an MD5 challenge response. Both are handled here."""
+        """Log in.
+
+        RouterOS 6.43+ (July 2018) accepts the password in the clear, and
+        RouterOS 7 rejects the old MD5 challenge outright — even though it
+        still returns ``=ret=`` in the /login reply, so the presence of a
+        challenge is no longer a signal. Older firmware only understands the
+        MD5 response.
+
+        Try plain first (every supported device accepts it); fall back to the
+        challenge response only if the plain sentence is trapped and the
+        router actually offered a challenge.
+        """
         self._write_sentence(["/login"])
         done, _ = self._read_reply()
 
-        if "ret" in done:
-            # The challenge arrives hex-encoded; the answer hashes the raw
-            # bytes: "00" + md5(0x00 + password + challenge).hexdigest().
-            try:
-                salt = binascii.unhexlify(str(done["ret"]))
-            except (ValueError, binascii.Error) as exc:
-                raise RouterOSProtocolError(f"malformed login challenge: {exc}") from exc
-            digest = hashlib.md5(
-                b"\x00" + self._password.encode("utf-8") + salt
-            ).hexdigest()
-            attrs = {"name": self.username, "response": "00" + digest}
-        else:
-            # Still inside the TLS channel unless the operator chose 8728.
-            attrs = {"name": self.username, "password": self._password}
+        try:
+            self._write_sentence(["/login", f"=name={self.username}",
+                                  f"=password={self._password}"])
+            self._read_reply()
+            return
+        except RouterOSTrapError as exc:
+            if "ret" not in done:
+                raise RouterOSLoginError(str(exc) or "login rejected") from exc
 
-        self._write_sentence(["/login"] + [f"={key}={value}" for key, value in attrs.items()])
+        try:
+            salt = binascii.unhexlify(str(done["ret"]))
+        except (ValueError, binascii.Error) as exc:
+            raise RouterOSProtocolError(f"malformed login challenge: {exc}") from exc
+        # "00" + md5(0x00 + password + challenge).hexdigest()
+        digest = hashlib.md5(
+            b"\x00" + self._password.encode("utf-8") + salt
+        ).hexdigest()
+        self._write_sentence(["/login", f"=name={self.username}",
+                              f"=response=00{digest}"])
         try:
             self._read_reply()
         except RouterOSTrapError as exc:
@@ -499,6 +526,10 @@ def check_smb(api: RouterOSApi) -> AuditFinding | None:
     settings = api.settings("ip/smb")
     enabled = settings.get("enabled")
     if not enabled:
+        return None
+    # RouterOS 7 adds `status`: enabled=auto only listens when the router
+    # resolves it to enabled, and reports disabled otherwise.
+    if settings.get("status") == "disabled":
         return None
     if enabled is True:
         enabled = "yes"          # "auto" stays a string, as on the router
