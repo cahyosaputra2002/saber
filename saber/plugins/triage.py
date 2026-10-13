@@ -1,18 +1,39 @@
-"""Triage plugin — prioritize findings via an LLM, with a deterministic fallback.
+"""Triage plugin — prioritize findings by exploitability, not raw severity.
 
-The model ranks findings by real exploitability (context-aware: an exposed
-development panel on a production box is worse than the raw severity says; a
-"critical" CVE behind a firewall may be less urgent). It answers in strict JSON.
+The ranking methodology follows VulnHunter (Apache-2.0, nealbridges/VulnHunter):
+move from pattern-matching to *provability*. A scanner says a pattern matched;
+triage says whether an attacker can actually use it. Two things are added on
+top of the raw severity:
+
+1. An **exploitability score** for every finding, computed offline from
+   evidence already in the store — never from a network lookup:
+     - proof: did the tool watch the weakness fire (exploit session, working
+       sqlmap payload, reproduction curl command), or only infer it?
+     - PoC: is a PoC or exploit artifact recorded in the results?
+     - known-exploited: does the finding name a CVE on the known-exploited
+       seed list, or does an observed service+version match one?
+     - exposure: is the vulnerable service on an open port of a
+       publicly-addressed host?
+   Unproven findings are capped below proven ones, and every score carries the
+   reasons it was given, so an operator can audit the ranking.
+
+2. An **attack-path narrative** for high-priority findings: "attacker does X
+   -> gets Y -> reaches Z", built only from facts present in the results.
+   Missing context is omitted, never invented.
+
+The model ranks findings using these signals; it NEVER decides what gets
+exploited. It produces a ranked list with rationale, and an operator reads it
+and decides.
 
 Design rules that make this safe to actually run:
-  - the model NEVER decides what gets exploited. It produces a ranked list with
-    rationale. An operator reads it and decides.
-  - model output is untrusted: malformed / partial / hallucinated responses are
-    detected and the run degrades to severity ordering, never crashes.
+  - model output is untrusted: malformed / partial / hallucinated responses
+    are detected and the run degrades to the deterministic exploitability
+    ranking, never crashes.
   - an unreachable model is not a hard stop. Triage still produces a usable
     (deterministic) ranking; the audit log records that the model was skipped.
   - passive risk level: triage reads recorded findings and sends them to the
-    configured LLM endpoint only. No target is ever touched.
+    configured LLM endpoint only. No target is ever touched, and the
+    exploitability scoring never leaves the process.
 
 Send-to-LLM data note: findings describe the target's actual weaknesses. Point
 llm_base_url at a server you control unless the engagement allows exfiltrating
@@ -21,9 +42,10 @@ findings to a third party. This is recorded in the audit log on every run.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.config import GuardrailConfig
@@ -33,13 +55,82 @@ from ..core.plugin import ModuleContext, SaberPlugin
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
+# Priorities that warrant the attack-path narrative.
+ANNOTATED_PRIORITIES = frozenset({"critical", "high"})
+
+# --- exploitability reference data -----------------------------------------
+# A small seed of widely-exploited vulnerabilities. This is deliberately NOT a
+# CVE feed — it is an offline starting point that keeps triage honest without
+# reaching out to a third-party service (triage is passive; the scoring never
+# touches the network). Extend it per engagement with TriagePlugin(known_cves).
+# Each entry is (CVE id, product token). The id is matched against anything a
+# scanner wrote; the token is matched only against observed service/version
+# banners, which is the "does this service+version match" question.
+KNOWN_EXPLOITED: tuple[tuple[str, str], ...] = (
+    ("CVE-2014-0160", "openssl"),        # Heartbleed
+    ("CVE-2014-6271", "bash"),           # Shellshock
+    ("CVE-2017-0144", "microsoft-ds"),   # EternalBlue (SMB)
+    ("CVE-2017-5638", "struts"),         # Apache Struts 2 RCE
+    ("CVE-2019-0708", "ms-wbt-server"),  # BlueKeep (RDP)
+    ("CVE-2020-5902", "big-ip"),         # F5 BIG-IP
+    ("CVE-2021-26855", "exchange"),      # ProxyLogon (Microsoft Exchange)
+    ("CVE-2021-44228", "log4j"),         # Log4Shell
+    ("CVE-2022-22965", "spring"),        # Spring4Shell
+    ("CVE-2022-26134", "confluence"),    # Atlassian Confluence OGNL RCE
+    ("CVE-2023-34362", "moveit"),        # MOVEit Transfer SQLi
+    ("CVE-2023-4966", "netscaler"),      # Citrix Bleed (NetScaler ADC)
+    ("CVE-2024-3400", "pan-os"),         # Palo Alto GlobalProtect
+)
+
+# Ports whose services are directly reachable from the internet. Any open port
+# counts as exposure; these make the reason explicit.
+INTERNET_FACING_PORTS = frozenset({
+    21, 22, 23, 25, 53, 80, 110, 143, 443, 445, 161, 3389, 5432, 5900,
+    6379, 8080, 8081, 8443, 8888, 9000, 9200, 1433, 27017, 3000, 5000, 8000,
+})
+
+# How much each signal contributes to the 0..1 exploitability score.
+WEIGHT_PROOF = 0.40       # the weakness was observed firing, not just inferred
+WEIGHT_POC = 0.20         # a PoC / exploit artifact is present in the results
+WEIGHT_KNOWN = 0.30       # known-exploited CVE id or service+version match
+WEIGHT_EXPOSED = 0.20     # the vulnerable service is reachable on an open port
+UNPROVEN_CAP = 0.60       # without proof a finding stays "plausible", not "proven"
+
+MAX_RATIONALE = 700
+
 SYSTEM_PROMPT = """\
 You are a penetration-test triage assistant for an AUTHORIZED engagement.
 Rank the findings by real-world exploitability and business impact, not raw
 severity alone. Consider exposure, exploit prerequisites, and chained value.
+
+Each finding carries an "exploitability" object: a deterministic score (0..1)
+and the evidence signals behind it (proof, PoC, known-exploited match,
+exposure). Use it. A finding with proof (a live session, a working payload, a
+reproduction command) outranks a heuristic-only finding of equal severity; an
+unproven finding is a hypothesis, not a fact.
+
+For your highest priorities, end the rationale with a short attack path of the
+form "attacker does X -> gets Y -> reaches Z", built ONLY from facts present in
+the findings. Never invent addresses, ports, versions, or technologies.
+
 Reply with ONLY a JSON object, no prose, matching exactly:
 {"ranked": [{"id": <finding id int>, "priority": <one of critical|high|medium|low|info>, "rationale": "<one short sentence>"}]}
 Every submitted finding id MUST appear exactly once."""
+
+
+@dataclass
+class Exploitability:
+    """Why a finding is (or is not) exploitable, grounded in recorded evidence.
+
+    `reasons` are written for an operator to read, so a ranking is never just a
+    number someone has to trust.
+    """
+
+    score: float = 0.0                      # 0.0 = no signal .. 1.0 = proven
+    reasons: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"score": round(self.score, 2), "reasons": list(self.reasons)}
 
 
 @dataclass
@@ -56,14 +147,297 @@ class TriageRow:
         return self.__dict__
 
 
+# --- exploitability signals --------------------------------------------------
+
+def _evidence_text(finding: dict[str, Any]) -> str:
+    """Lowercase text of everything a CVE id could appear in (title, module,
+    evidence blob). Product tokens are NOT matched here — see _service_strings."""
+    ev = finding.get("evidence") or {}
+    blob = json.dumps(ev, sort_keys=True, default=str).lower()
+    return " ".join([
+        str(finding.get("title", "")).lower(),
+        str(finding.get("module", "")).lower(),
+        re.sub(r"[^a-z0-9]+", " ", blob),
+    ])
+
+
+def _service_strings(findings: list[dict[str, Any]]) -> list[str]:
+    """Observed service/version banners on the target, lowercase. This is the
+    only place product tokens are matched, so "service matches a known-exploited
+    CVE" cannot fire on stray words in a URL or description."""
+    out: list[str] = []
+    for f in findings:
+        ev = f.get("evidence") or {}
+        if not isinstance(ev, dict):
+            continue
+        ports = ev.get("open_ports")
+        if isinstance(ports, list):
+            for p in ports:
+                if isinstance(p, dict):
+                    out.append(" ".join(
+                        str(p.get(k, "")) for k in ("service", "product", "version", "extra")
+                    ))
+                else:
+                    out.append(str(p))
+        services = ev.get("services")
+        if isinstance(services, dict):
+            out.extend(f"{port} {name}" for port, name in services.items())
+        for key in ("banner", "server", "server_banner", "product", "version"):
+            v = ev.get(key)
+            if isinstance(v, str) and v.strip():
+                out.append(v)
+    return [s.lower() for s in out if s.strip()]
+
+
+def _address_strings(findings: list[dict[str, Any]]) -> list[str]:
+    out: list[str] = []
+    for f in findings:
+        ev = f.get("evidence") or {}
+        if not isinstance(ev, dict):
+            continue
+        for key in ("address", "ip"):
+            v = ev.get(key)
+            if isinstance(v, str):
+                out.append(v)
+        for key in ("addresses", "resolved"):
+            v = ev.get(key)
+            if isinstance(v, list):
+                out.extend(x for x in v if isinstance(x, str))
+    return out
+
+
+def _is_global(addr: str) -> bool | None:
+    """Is `addr` a publicly routable IP? None when it is not an IP at all
+    (a hostname), so "unknown" is never reported as "internal"."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return None
+    return bool(ip.is_global and not ip.is_private)
+
+
+def _public_address(findings: list[dict[str, Any]]) -> bool | None:
+    """True if the target was seen on a public address, False if it was seen
+    only on private space, None if no address was recorded."""
+    flags = [g for g in map(_is_global, _address_strings(findings)) if g is not None]
+    if not flags:
+        return None
+    return any(flags)
+
+
+def _observed_open_ports(findings: list[dict[str, Any]]) -> set[int]:
+    """Open ports observed on the target by any earlier module (nmap reports
+    port dicts, recon reports plain ints)."""
+    out: set[int] = set()
+    for f in findings:
+        ev = f.get("evidence") or {}
+        if not isinstance(ev, dict):
+            continue
+        ports = ev.get("open_ports")
+        if not isinstance(ports, list):
+            continue
+        for p in ports:
+            try:
+                if isinstance(p, dict):
+                    if str(p.get("state", "open")) == "open":
+                        out.add(int(p["port"]))
+                else:
+                    out.add(int(p))
+            except (KeyError, TypeError, ValueError):
+                continue
+    return out
+
+
+def _proof_signal(finding: dict[str, Any]) -> tuple[bool, str]:
+    """Did the tool watch the weakness fire, or only infer a pattern? This is
+    the "confirmed, not heuristic" question, and it carries the largest weight."""
+    ev = finding.get("evidence") or {}
+    if not isinstance(ev, dict):
+        return False, ""
+    module = str(finding.get("module", ""))
+    if module == "exploit" or ev.get("sessions"):
+        return True, "an exploit module recorded a live session on the target"
+    if module == "sqlmap" and ev.get("payload"):
+        return True, "sqlmap confirmed the injection with a working payload"
+    if module == "mimikatz":
+        return True, "credentials were extracted from the target"
+    if ev.get("curl") or ev.get("curl-command"):
+        return True, "the scanner matched this against a live response and recorded a reproduction curl command"
+    for key in ("confirmed", "verified", "exploited", "proof"):
+        if ev.get(key) is True:
+            return True, f"the finding's evidence explicitly marks it as {key}"
+    return False, ""
+
+
+def _poc_signal(finding: dict[str, Any], findings: list[dict[str, Any]]) -> bool:
+    """Is a PoC or exploit artifact present in the results — for this finding,
+    or as a proven weakness of the same target?"""
+    ev = finding.get("evidence") or {}
+    if isinstance(ev, dict):
+        for key in ("payload", "poc", "curl", "curl-command"):
+            if ev.get(key):
+                return True
+    return any(str(f.get("module", "")) == "exploit" for f in findings)
+
+
+def _known_exploited_hit(finding: dict[str, Any], findings: list[dict[str, Any]],
+                         known_cves: tuple[str, ...] = ()) -> str | None:
+    """A CVE id on the known-exploited list, or an observed service+version that
+    matches one. `known_cves` extends the seed list per engagement."""
+    text = _evidence_text(finding)
+    cve_ids = {cve.lower() for cve in known_cves}
+    cve_ids.update(cve.lower() for cve, _ in KNOWN_EXPLOITED)
+    for cve in sorted(cve_ids):                       # deterministic order
+        if cve in text:
+            return f"{cve.upper()} is on the known-exploited list"
+    services = _service_strings(findings)
+    for cve, token in KNOWN_EXPLOITED:
+        if any(token in service for service in services):
+            return f"observed service+version matches known-exploited {cve}"
+    return None
+
+
+def _exposure_reason(finding: dict[str, Any], findings: list[dict[str, Any]]) -> str | None:
+    """Is the vulnerable service reachable? A web finding that recorded a URL is
+    reachable by construction; otherwise we lean on observed open ports and
+    whether the host is on a public address."""
+    ev = finding.get("evidence") or {}
+    if isinstance(ev, dict):
+        url = str(ev.get("matched_at") or ev.get("url") or "")
+        if url.startswith(("http://", "https://")):
+            return f"the vulnerable service is reachable at {url}"
+    ports = _observed_open_ports(findings)
+    if not ports:
+        return None
+    facing = sorted(ports & INTERNET_FACING_PORTS)
+    public = _public_address(findings)
+    if public is True:
+        detail = f", including internet-facing {facing}" if facing else ""
+        return f"{len(ports)} open port(s) on a public address{detail}"
+    if public is None:
+        return f"{len(ports)} open port(s) observed on the target"
+    return None
+
+
+def score_exploitability(finding: dict[str, Any],
+                         findings: list[dict[str, Any]],
+                         known_cves: tuple[str, ...] = ()) -> Exploitability:
+    """Score one finding 0..1 from the evidence of the whole target run.
+
+    `findings` is every finding recorded for the target: exposure and PoC
+    context legitimately come from what other modules observed.
+    """
+    score = 0.0
+    reasons: list[str] = []
+
+    proven, proof_reason = _proof_signal(finding)
+    if proven:
+        score += WEIGHT_PROOF
+        reasons.append(proof_reason)
+
+    if _poc_signal(finding, findings):
+        score += WEIGHT_POC
+        reasons.append("a PoC or exploit artifact is present in the results")
+
+    hit = _known_exploited_hit(finding, findings, known_cves)
+    if hit:
+        score += WEIGHT_KNOWN
+        reasons.append(hit)
+
+    exposed = _exposure_reason(finding, findings)
+    if exposed:
+        score += WEIGHT_EXPOSED
+        reasons.append(exposed)
+
+    if not proven:
+        # VulnHunter's "PoC or it didn't happen": without proof, a finding is a
+        # hypothesis. It can still rank above severity alone, but never above a
+        # proven one.
+        score = min(score, UNPROVEN_CAP)
+        reasons.append("no working PoC was observed — exploitability is inferred, not proven")
+
+    return Exploitability(score=max(0.0, min(1.0, score)), reasons=reasons)
+
+
+# --- attack path -------------------------------------------------------------
+
+def _entry_step(finding: dict[str, Any], findings: list[dict[str, Any]]) -> str | None:
+    """How the attacker gets there — only from recorded facts."""
+    ev = finding.get("evidence") or {}
+    if isinstance(ev, dict):
+        url = str(ev.get("matched_at") or ev.get("url") or "")
+        if url.startswith(("http://", "https://")):
+            return f"attacker reaches {url}"
+    ports = _observed_open_ports(findings)
+    if ports:
+        web = sorted(p for p in ports if p in (80, 443, 8080, 8443))
+        port = web[0] if web else sorted(ports)[0]
+        return f"attacker reaches the exposed service on port {port}"
+    return None
+
+
+def _gain_step(finding: dict[str, Any]) -> str:
+    """What the attacker gets, phrased with the finding's own recorded terms."""
+    ev = finding.get("evidence") or {}
+    if not isinstance(ev, dict):
+        ev = {}
+    title = str(finding.get("title", ""))
+    module = str(finding.get("module", ""))
+    if module == "sqlmap" and ev.get("param"):
+        backend = f" against the {ev['dbms']} backend" if ev.get("dbms") else ""
+        return (f"exploits SQL injection in parameter '{ev['param']}'{backend}"
+                f" — gains data access")
+    if module == "exploit":
+        return "runs the exploit and gains an interactive session on the target"
+    if module == "mimikatz":
+        return "extracts live credentials from the target's memory"
+    if module in ("nikto", "vulnscan", "xray", "burp", "webexplore", "gobuster"):
+        name = str(ev.get("name") or ev.get("title") or title)
+        return f"triggers '{name}' — gains the capability that finding describes"
+    if module in ("nmap", "recon"):
+        return f"uses '{title}' to map the attack surface before moving on"
+    return f"exploits '{title}'"
+
+
+def _pivot_step(finding: dict[str, Any], findings: list[dict[str, Any]]) -> str | None:
+    """The next objective — always another recorded finding, never an assumption
+    about what might be behind it."""
+    others = [
+        f for f in findings
+        if f.get("id") != finding.get("id")
+        and SEVERITY_ORDER.get(str(f.get("severity")), 4) <= 1
+    ]
+    if not others:
+        return None
+    nxt = min(others, key=lambda f: (SEVERITY_ORDER.get(str(f.get("severity")), 4),
+                                     str(f.get("title", ""))))
+    return f"reaches '{nxt.get('title')}' ({nxt.get('severity')}) as the next objective"
+
+
+def attack_path(finding: dict[str, Any], findings: list[dict[str, Any]]) -> str | None:
+    """A short "attacker does X -> gets Y -> reaches Z" chain, or None when
+    there is not enough recorded context for even two honest steps."""
+    steps = [s for s in (
+        _entry_step(finding, findings),
+        _gain_step(finding),
+        _pivot_step(finding, findings),
+    ) if s]
+    if len(steps) < 2:
+        return None
+    return "ATTACK PATH: " + " -> ".join(steps)
+
+
 class TriagePlugin(SaberPlugin):
     name = "triage"
     risk_level = "passive"
 
-    def __init__(self, client: LlmProvider | None = None) -> None:
+    def __init__(self, client: LlmProvider | None = None,
+                 known_cves: list[str] | None = None) -> None:
         """`client` is normally built from config on first use; inject one for
-        hermetic tests."""
+        hermetic tests. `known_cves` extends KNOWN_EXPLOITED for this
+        engagement (e.g. the CVEs your customer is being blackmailed over)."""
         self._client = client
+        self.known_cves = tuple(c.strip().lower() for c in (known_cves or []) if c.strip())
 
     # ---------- client wiring ----------
 
@@ -78,13 +452,27 @@ class TriagePlugin(SaberPlugin):
             )
         return self._client
 
+    # ---------- exploitability scoring ----------
+
+    def _score_all(self, findings: list[dict[str, Any]]) -> dict[int, Exploitability]:
+        """Score every finding once: the model path needs the signals in its
+        prompt, the fallback path needs them for ordering."""
+        return {
+            f["id"]: score_exploitability(f, findings, self.known_cves)
+            for f in findings
+        }
+
     # ---------- prompt building ----------
 
     @staticmethod
-    def _summarize(finding: dict[str, Any]) -> dict[str, Any]:
+    def _summarize(finding: dict[str, Any],
+                   scored: dict[int, Exploitability] | None = None) -> dict[str, Any]:
         """What the model sees. Raw evidence blobs are trimmed — the model needs
-        the nature of the finding, not the full response body."""
+        the nature of the finding, not the full response body. The deterministic
+        exploitability score is included so the model reasons from the same
+        evidence the fallback uses."""
         ev = finding.get("evidence") or {}
+        expl = (scored or {}).get(finding["id"])
         return {
             "id": finding["id"],
             "target": finding["target"],
@@ -93,11 +481,13 @@ class TriagePlugin(SaberPlugin):
             "module": finding["module"],
             "matched_at": ev.get("matched_at", ""),
             "description": str(ev.get("description", ""))[:300],
+            "exploitability": expl.to_dict() if expl is not None else None,
         }
 
-    def _build_prompt(self, findings: list[dict[str, Any]]) -> str:
+    def _build_prompt(self, findings: list[dict[str, Any]],
+                      scored: dict[int, Exploitability] | None = None) -> str:
         return "Findings to triage:\n" + json.dumps(
-            [self._summarize(f) for f in findings], indent=1
+            [self._summarize(f, scored) for f in findings], indent=1
         )
 
     # ---------- response parsing ----------
@@ -149,18 +539,51 @@ class TriagePlugin(SaberPlugin):
     # ---------- deterministic fallback ----------
 
     @staticmethod
-    def _fallback(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Severity ordering. Used when the model is down or untrustworthy so an
-        engagement never loses its prioritized output."""
+    def _fallback_rationale(severity: str, expl: Exploitability) -> str:
+        base = "deterministic ranking (model unavailable)"
+        if not expl.reasons:
+            return base
+        reasons = "; ".join(expl.reasons[:3])
+        return f"{base}: exploitability {expl.score:.2f} ({severity}) — {reasons}"[:MAX_RATIONALE]
+
+    @staticmethod
+    def _fallback(findings: list[dict[str, Any]],
+                  scored: dict[int, Exploitability]) -> list[dict[str, Any]]:
+        """Exploitability-first ordering, used when the model is down or
+        untrustworthy so an engagement never loses its prioritized output.
+        Ties fall back to severity, then title — the result is deterministic."""
         ordered = sorted(
             findings,
-            key=lambda f: (SEVERITY_ORDER.get(f["severity"], 4), f["title"]),
+            key=lambda f: (
+                -scored[f["id"]].score,
+                SEVERITY_ORDER.get(f["severity"], 4),
+                str(f["title"]),
+            ),
         )
         return [
             {"finding_id": f["id"], "priority": f["severity"],
-             "rationale": "severity-based ranking (model unavailable)"}
+             "rationale": TriagePlugin._fallback_rationale(f["severity"], scored[f["id"]])}
             for f in ordered
         ]
+
+    # ---------- narrative ----------
+
+    @staticmethod
+    def _annotate(row: dict[str, Any], finding: dict[str, Any],
+                  findings: list[dict[str, Any]],
+                  expl: Exploitability) -> dict[str, Any]:
+        """Attach the exploitability score and, for high-priority findings, the
+        attack path. A model that already wrote a chain is left alone."""
+        out = dict(row)
+        out["rationale"] = str(row.get("rationale", ""))
+        if (row["priority"] in ANNOTATED_PRIORITIES or expl.score >= UNPROVEN_CAP) \
+                and "ATTACK PATH" not in out["rationale"].upper():
+            path = attack_path(finding, findings)
+            if path:
+                out["rationale"] = f"{out['rationale']} | {path}"
+        out["rationale"] = out["rationale"][:MAX_RATIONALE]
+        out["exploitability"] = expl.to_dict()
+        return out
 
     # ---------- persistence ----------
 
@@ -190,23 +613,29 @@ class TriagePlugin(SaberPlugin):
                                detail={"findings": len(findings),
                                        "llm_endpoint": ctx.config.llm_base_url})
 
+            # Scoring is offline and deterministic, so it happens in every mode
+            # — including dry_run, where the model is never prompted.
+            scored = self._score_all(findings)
+            ctx.evidence.audit(actor="triage", action="triage.scored", target=target,
+                               detail={str(fid): round(e.score, 2) for fid, e in scored.items()})
+
             rows: list[dict[str, Any]]
             if ctx.dry_run:
                 ctx.evidence.audit(actor="triage", action="triage.dry_run", target=target,
-                                   detail={"would_prompt": self._build_prompt(findings)[:500]})
-                rows = self._fallback(findings)
-                source = "dry-run (severity fallback)"
+                                   detail={"would_prompt": self._build_prompt(findings, scored)[:500]})
+                rows = self._fallback(findings, scored)
+                source = "dry-run (deterministic fallback)"
             else:
                 try:
                     client = self._ensure_client(ctx.config)
-                    raw = client.complete(self._build_prompt(findings), system=SYSTEM_PROMPT)
+                    raw = client.complete(self._build_prompt(findings, scored), system=SYSTEM_PROMPT)
                     parsed = self._parse_response(raw, findings)
                 except LlmError as exc:
                     parsed = None
                     ctx.evidence.audit(actor="triage", action="triage.llm_failed",
                                        target=target, detail={"error": str(exc)})
                 if parsed is None:
-                    rows = self._fallback(findings)
+                    rows = self._fallback(findings, scored)
                     source = "fallback (model unavailable or untrustworthy)"
                     ctx.evidence.audit(actor="triage", action="triage.fallback",
                                        target=target, detail={"source": source})
@@ -214,11 +643,16 @@ class TriagePlugin(SaberPlugin):
                     rows = parsed
                     source = f"model:{ctx.config.llm_model}"
 
-            ranked_out = [dict(row, rank=i) for i, row in enumerate(rows, start=1)]
-            self._persist(ctx.evidence, target, rows, findings)
+            by_id = {f["id"]: f for f in findings}
+            ranked = [
+                dict(self._annotate(row, by_id[row["finding_id"]], findings,
+                                    scored[row["finding_id"]]), rank=i)
+                for i, row in enumerate(rows, start=1)
+            ]
+            self._persist(ctx.evidence, target, ranked, findings)
             ctx.evidence.audit(actor="triage", action="triage.done", target=target,
-                               detail={"source": source, "ranked": len(rows)})
-            results.append({"target": target, "ranked": ranked_out, "source": source})
+                               detail={"source": source, "ranked": len(ranked)})
+            results.append({"target": target, "ranked": ranked, "source": source})
         return {"module": self.name, "results": results}
 
 
