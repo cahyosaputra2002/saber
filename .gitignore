@@ -5,7 +5,11 @@ saber.db
 saber.db-journal
 *.egg-info/
 .pytest_cache/
+.pytest_tmp*/
 # bundled nuclei binary (46MB, downloaded) — keep out of git
+# engagement-specific: scope + scan output contain real target data
+scope.yaml
+reports/
 tools/
 # working memory, not source
 ACTIVE_TASK_STATE.md
