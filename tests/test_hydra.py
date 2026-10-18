@@ -8,7 +8,10 @@ No packet ever leaves the process.
 
 from __future__ import annotations
 
+import importlib.util
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -192,7 +195,11 @@ def test_out_of_scope_target_skipped(ctx, fake_bin) -> None:
     assert "target.skipped" in _audit(ctx)
 
 
-def test_missing_binary_is_reported(ctx, tmp_path) -> None:
+def test_missing_binary_is_reported(ctx, tmp_path, monkeypatch) -> None:
+    # The bundled WSL bridge exists on disk, so "cannot resolve" must be
+    # forced — the same trick the sqlmap tests use for their binary.
+    monkeypatch.setattr("saber.plugins.hydra.find_binary",
+                        lambda *a, **k: None)
     plugin = HydraPlugin(binary=str(tmp_path / "nope.exe"),
                          runner=ExplodingRunner())
     out = plugin.run(["10.10.14.10"], ctx)
@@ -262,3 +269,48 @@ def test_severity_is_critical(ctx, fake_bin) -> None:
         "SELECT severity, title FROM findings").fetchall()
     assert rows
     assert all(r[0] == "critical" for r in rows)
+
+
+# ---------- WSL bridge (Windows story for hydra) ----------
+
+@pytest.fixture
+def wsl_bin(tmp_path) -> str:
+    """A hydra_wsl.py stand-in on disk — the plugin must run it via python."""
+    exe = tmp_path / "hydra_wsl.py"
+    exe.write_text("# fake bridge, never executed\n", encoding="utf-8")
+    return str(exe)
+
+
+WSL_BRIDGE = Path(__file__).resolve().parents[1] / "tools" / "hydra" / "hydra_wsl.py"
+
+
+def test_wsl_bridge_runs_via_interpreter(ctx, wsl_bin) -> None:
+    """A `*_wsl.py` binary is executed with the current interpreter —
+    sqlmap.py gets the same treatment in its plugin."""
+    runner = StubRunner()
+    plugin = HydraPlugin(binary=wsl_bin, service="ssh", login="root", runner=runner)
+    plugin.run(["10.10.14.10"], ctx)
+
+    argv = runner.calls[0]
+    assert argv[0] == sys.executable
+    assert argv[1] == wsl_bin
+    # everything behind the bridge is ordinary hydra argv, unchanged
+    assert argv[argv.index("-e") + 1] == "nsr"
+    assert "10.10.14.10" in argv
+
+
+def test_committed_wsl_bridge_translates_paths() -> None:
+    """The shipped bridge exists and maps Windows paths to their /mnt form.
+
+    If this fails, tools/hydra/hydra_wsl.py was deleted or the path mapping
+    changed shape — hydra in WSL would then read wordlists that do not exist.
+    """
+    assert WSL_BRIDGE.exists(), "tools/hydra/hydra_wsl.py is missing"
+    spec = importlib.util.spec_from_file_location("hydra_wsl", WSL_BRIDGE)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(mod)
+    assert mod.to_wsl_path("C:\\Users\\x\\wl.txt") == "/mnt/c/Users/x/wl.txt"
+    assert mod.to_wsl_path("C:/Users/x/wl.txt") == "/mnt/c/Users/x/wl.txt"
+    assert mod.to_wsl_path("/usr/share/wordlists/x") == "/usr/share/wordlists/x"
+    assert mod.to_wsl_path("ssh") == "ssh"

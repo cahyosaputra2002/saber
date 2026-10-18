@@ -168,7 +168,8 @@ accidentally ships):
 | `webexplore` | none | pure-Python crawler |
 | `xray` | chaitin/xray 1.9 | release zip |
 | `ghrecon` | none | GitHub API only; set `SABER_GITHUB_TOKEN` for rate limit + code search |
-| `sqlmap` | sqlmap | source zip — runs via the venv interpreter |
+| `sqlmap` | sqlmap | source zip — runs via the venv interpreter; POST form bodies via `modules.sqlmap.data` |
+| `hydra` | THC-Hydra | **WSL2** — no Windows build exists; `sudo apt install -y hydra` inside WSL once. The committed `tools/hydra/hydra_wsl.py` bridge runs it from Windows (wordlist paths remapped to `/mnt/…`) |
 | `capture` | tshark 4.4 | Wireshark portable build extracted into `tools/wireshark` (no install); needs Npcap + admin at runtime |
 | `mimikatz` | mimikatz | **manual** — Defender quarantines the archive on download. Fetch it yourself and set `modules.mimikatz.binary` |
 | `burp` | Burp Pro | not downloaded — start Burp with its REST API listener and set `SABER_BURP_API_KEY` |

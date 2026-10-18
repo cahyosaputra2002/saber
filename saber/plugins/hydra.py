@@ -22,6 +22,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,11 @@ from ..core.binary import find_binary, run_binary
 from ..core.plugin import ModuleContext, SaberPlugin
 from ..core.evidence import Finding
 
-_BUNDLED = ("hydra.exe", "hydra/hydra.exe", "hydra/hydra")
+# tools/ candidates. Windows archives unpack into subfolders. hydra has no
+# native Windows build: the last entries are the WSL bridge (see
+# tools/hydra/hydra_wsl.py) — hydra itself is installed once inside WSL.
+_BUNDLED = ("hydra.exe", "hydra/hydra.exe", "hydra/hydra",
+            "hydra/hydra_wsl.py")
 
 _DEFAULT_TIMEOUT_SEC = 600
 _DEFAULT_WORDLIST = ""          # empty = wordlist stage disabled
@@ -99,7 +104,12 @@ class HydraPlugin(SaberPlugin):
 
     def _build_argv(self, exe: str, host: str, service: str,
                     port: str, use_wordlist: bool) -> list[str]:
-        argv = [exe]
+        # The WSL bridge is a Python script, so run it with the current
+        # interpreter — same trick the sqlmap plugin uses for sqlmap.py.
+        if exe.lower().endswith("_wsl.py"):
+            argv = [sys.executable or "python", exe]
+        else:
+            argv = [exe]
         if port:
             argv.append(f"{host}:{port}")
         else:

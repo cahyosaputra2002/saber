@@ -10,6 +10,12 @@ saber.db-journal
 # engagement-specific: scope + scan output contain real target data
 scope.yaml
 reports/
-tools/
+# tools/ is a staging area for fetched binaries (hundreds of MB, defender-
+# quarantined archives) — nothing ships by default. Source-only exceptions
+# are re-included explicitly below; parent dirs must be re-included first.
+tools/*
+!tools/hydra/
+tools/hydra/*
+!tools/hydra/hydra_wsl.py
 # working memory, not source
 ACTIVE_TASK_STATE.md

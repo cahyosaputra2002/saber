@@ -258,6 +258,20 @@ python -m saber scan 10.10.14.1 --modules sqlmap --dry-run  # lihat dulu
 python -m saber scan 10.10.14.1 --modules sqlmap
 ```
 
+Default: hanya parameter query string URL yang diuji (GET). Untuk form POST
+(mis. halaman login), isi `modules.sqlmap.data` di `saber.yaml` — sqlmap lalu
+beralih ke POST dan menguji parameter body:
+
+```yaml
+modules:
+  sqlmap:
+    data: "log=munpw&pwd=123456"
+```
+
+```bash
+python -m saber scan https://target.test/wp-login.php --modules sqlmap --dry-run
+```
+
 ### `hydra`
 
 Exploit: brute force credential online via binary THC-Hydra. Dua tahap:
@@ -275,6 +289,17 @@ atau host biasa dengan `service` dari config.
 python -m saber scan hydra://ssh:22@10.10.14.1 --modules hydra --dry-run
 python -m saber scan hydra://ssh:22@10.10.14.1 --modules hydra --yes
 ```
+
+**Windows:** THC-Hydra tidak menerbitkan binary Windows (build resmi hanya
+Cygwin). Modul ini resolve `tools/hydra/hydra_wsl.py` — jembatan yang
+menjalankan hydra di dalam WSL2. Pasang sekali di WSL:
+
+```bash
+sudo apt install -y hydra
+```
+
+Wordlist dari config (`hydra_wordlist`) boleh path Windows (`C:/...`) —
+jembatan menerjemahkannya ke `/mnt/c/...` otomatis.
 
 ### `capture`
 

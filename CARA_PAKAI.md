@@ -68,8 +68,9 @@ Ganti `192.168.100.1` dengan target Tuan.
 | `webexplore` | active | Crawl: endpoint, form, parameter, komentar HTML, fingerprint tech | -
 | `xray` | active | Webscan chaitin/xray: 819 PoC (XSS, SQLi, SSRF, XXE, path traversal) | `tools/xray`
 | `ghrecon` | passive | OSINT repo GitHub org: repo publik, org metadata, code search secret | `SABER_GITHUB_TOKEN` (opsional, anon juga jalan)
-| `sqlmap` | exploit | Deteksi + eksploitasi SQL injection | `tools/sqlmap`
-| `capture` | active | Rekam pcap (tshark) | Npcap + admin
+| `sqlmap` | exploit | Deteksi + eksploitasi SQL injection | `tools/sqlmap` |
+| `hydra` | exploit | Brute-force kredensial online (SSH, FTP, HTTP, dst.) | WSL2: `sudo apt install -y hydra` + jembatan `tools/hydra/hydra_wsl.py` |
+| `capture` | active | Rekam pcap (tshark) | Npcap + admin |
 | `mimikatz` | exploit | Ekstrak kredensial LSASS | `mimikatz.exe` (manual) + msfrpcd
 | `burp` | active | Burp Pro REST API scan | Burp Pro + `SABER_BURP_API_KEY`
 
@@ -178,6 +179,25 @@ Config auto-di-generate di `tools/xray/` pada run pertama.
 ```
 Hasil: `injectable: true/false` + DBMS + dump kalau injektable.
 Berikan URL + parameter (`?id=1`) biar sqlmap tahu apa yang di-test.
+
+Form POST (mis. login): isi `modules.sqlmap.data` di `saber.yaml` dengan body
+form (`log=user&pwd=pass`), lalu jalan terhadap URL halaman form — sqlmap
+beralih ke POST dan menguji parameter body.
+
+### hydra — brute-force kredensial
+
+```powershell
+.venv\Scripts\python.exe -m saber scan "hydra://ssh:22@192.168.100.1" --scope-file scope.yaml --modules hydra --no-dry-run
+```
+
+Dua tahap: `-e nsr` (password kosong/sama-login/login-terbalik), baru wordlist
+dari config kalau itu gagal. Port lockout-prone (445/3389/389) melewatkan tahap
+wordlist. Password yang ditemukan **tidak pernah dicetak** — evidence hanya
+menyimpan hash sha256-16.
+
+Di Windows, hydra berjalan di WSL2 lewat jembatan `tools/hydra/hydra_wsl.py`;
+pasang sekali di WSL: `sudo apt install -y hydra`. Wordlist path Windows di
+config diterjemahkan otomatis ke `/mnt/c/...`.
 
 ### ghrecon — OSINT GitHub
 

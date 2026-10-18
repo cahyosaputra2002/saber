@@ -36,6 +36,7 @@ _DEFAULT_LEVEL = 1
 _DEFAULT_RISK = 1
 _DEFAULT_TIMEOUT_SEC = 1200
 _DEFAULT_TAMPER = ""
+_DEFAULT_DATA = ""
 
 # tools/ candidates, Windows archives unpack into subfolders.
 _BUNDLED = ("sqlmap.py", "sqlmap/sqlmap.py")
@@ -86,6 +87,7 @@ class SqlmapPlugin(SaberPlugin):
                  risk: int = _DEFAULT_RISK,
                  timeout_sec: int = _DEFAULT_TIMEOUT_SEC,
                  tamper: str = _DEFAULT_TAMPER,
+                 data: str = _DEFAULT_DATA,
                  runner: Any = None,
                  scheme_probe: Any = None) -> None:
         """`runner` injects the subprocess call so tests never spawn sqlmap.
@@ -100,6 +102,8 @@ class SqlmapPlugin(SaberPlugin):
         self._explicit_timeout = timeout_sec != _DEFAULT_TIMEOUT_SEC
         self.tamper = tamper
         self._explicit_tamper = tamper != _DEFAULT_TAMPER
+        self.data = data
+        self._explicit_data = data != _DEFAULT_DATA
         self._runner = runner or run_binary
         self._scheme_probe = scheme_probe or self._probe_scheme
 
@@ -122,6 +126,8 @@ class SqlmapPlugin(SaberPlugin):
             self.timeout_sec = cfg.sqlmap_timeout_sec
         if not self._explicit_tamper:
             self.tamper = cfg.sqlmap_tamper
+        if not self._explicit_data:
+            self.data = cfg.sqlmap_data
 
     # ---------- argv ----------
 
@@ -138,6 +144,11 @@ class SqlmapPlugin(SaberPlugin):
                  "--risk", str(self.risk),
                  "--threads", "1",             # one worker: stay polite
                  "--output-dir", outdir]
+        if self.data:
+            # POST body, e.g. "log=admin&pwd=x" for a login form. sqlmap
+            # switches to POST on its own when --data is present, and from
+            # then on tests the body parameters instead of the query string.
+            argv += ["--data", self.data]
         if self.tamper:
             argv += ["--tamper", self.tamper]
         return argv

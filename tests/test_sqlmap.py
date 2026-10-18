@@ -350,6 +350,44 @@ def test_sqlmap_config_supplies_unset_parameters(
     assert argv[argv.index("--tamper") + 1] == "charencode"
 
 
+# ---------- POST body (form targets) ----------
+
+def test_sqlmap_post_data_reaches_argv(ctx: ModuleContext, script_path: str) -> None:
+    """`--data` turns a GET URL scan into a form-POST body scan."""
+    runner = StubRunner()
+    SqlmapPlugin(binary=script_path, data="log=admin&pwd=x",
+                 runner=runner).run([IN_SCOPE], ctx)
+    argv = runner.calls[0]
+    assert argv[argv.index("--data") + 1] == "log=admin&pwd=x"
+
+
+def test_sqlmap_no_data_by_default(ctx: ModuleContext, script_path: str) -> None:
+    """Without `data` nothing changes — query-string scan, no --data flag."""
+    runner = StubRunner()
+    SqlmapPlugin(binary=script_path, runner=runner).run([IN_SCOPE], ctx)
+    assert "--data" not in runner.calls[0]
+
+
+def test_sqlmap_data_from_config(ctx: ModuleContext, script_path: str,
+                                 monkeypatch) -> None:
+    monkeypatch.setattr(ctx.config, "sqlmap_data", "u=a&p=b")
+    runner = StubRunner()
+    SqlmapPlugin(binary=script_path, runner=runner).run([IN_SCOPE], ctx)
+    argv = runner.calls[0]
+    assert argv[argv.index("--data") + 1] == "u=a&p=b"
+
+
+def test_sqlmap_explicit_data_beats_config(ctx: ModuleContext, script_path: str,
+                                           monkeypatch) -> None:
+    """An explicit constructor argument wins over saber.yaml, as everywhere."""
+    monkeypatch.setattr(ctx.config, "sqlmap_data", "from=config")
+    runner = StubRunner()
+    SqlmapPlugin(binary=script_path, data="from=ctor",
+                 runner=runner).run([IN_SCOPE], ctx)
+    argv = runner.calls[0]
+    assert argv[argv.index("--data") + 1] == "from=ctor"
+
+
 def test_sqlmap_timeout_is_handled(ctx: ModuleContext, script_path: str) -> None:
     def boom(argv: list[str], timeout: int) -> subprocess.CompletedProcess:
         raise subprocess.TimeoutExpired(argv, timeout)

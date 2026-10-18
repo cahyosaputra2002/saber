@@ -139,6 +139,9 @@ modules:
     sqlmap_level: 1       # 1-5, higher = more test vectors
     sqlmap_risk: 1        # 1-3, higher = more likely to break things
     sqlmap_tamper: ""     # e.g. "space2comment"
+    # POST body for form targets, e.g. a login form: "log=admin&pwd=x".
+    # Empty (default) → only URL query-string parameters are tested.
+    sqlmap_data: ""
     sqlmap_timeout_sec: 1200
 
   # Exploit: online credential guessing. Two-stage: -e nsr first (empty /
@@ -147,9 +150,12 @@ modules:
   # wordlist so the cap is enforced, and lockout-prone ports (445/3389/389)
   # skip the wordlist stage entirely.
   hydra:
-    hydra_binary: null     # null → hydra on PATH or tools/hydra/hydra.exe
+    hydra_binary: null     # null → hydra on PATH, tools/hydra/hydra.exe,
+                           # or tools/hydra/hydra_wsl.py (WSL bridge)
     hydra_timeout_sec: 600
-    hydra_wordlist: ""     # empty → only the -e nsr pattern stage runs
+    # A Windows path works: the WSL bridge maps C:/... to /mnt/c/...
+    # automatically. Empty → only the -e nsr pattern stage runs.
+    hydra_wordlist: ""
     hydra_max_attempts: 0  # 0 = no cap beyond the wordlist itself
   # --- Capture (phase 5) -------------------------------------------------
   # Active: records a pcap per target with tshark. Needs Npcap + admin on

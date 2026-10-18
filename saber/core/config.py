@@ -62,7 +62,7 @@ DEFAULT_CONFIG = {
         "ghrecon": {"token_env": "SABER_GITHUB_TOKEN", "timeout_sec": 30,
                     "max_pages": 5},   # NAME of the env var, never the token
         "sqlmap": {"binary": None, "level": 1, "risk": 1,
-                   "timeout_sec": 1200, "tamper": ""},
+                   "timeout_sec": 1200, "tamper": "", "data": ""},
         "hydra": {"binary": None, "timeout_sec": 600, "wordlist": "",
                   "max_attempts": 0},   # 0 = no cap beyond the wordlist
         "capture": {"binary": None, "interface": "", "duration_sec": 60,
@@ -141,6 +141,7 @@ class GuardrailConfig:
     sqlmap_risk: int = 1
     sqlmap_timeout_sec: int = 1200
     sqlmap_tamper: str = ""
+    sqlmap_data: str = ""
     hydra_binary: str | None = None
     hydra_timeout_sec: int = 600
     hydra_wordlist: str = ""
@@ -270,6 +271,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         sqlmap_risk=int(sqlmap_mod.get("risk", DEFAULT_CONFIG["modules"]["sqlmap"]["risk"])),
         sqlmap_timeout_sec=int(sqlmap_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["sqlmap"]["timeout_sec"])),
         sqlmap_tamper=str(sqlmap_mod.get("tamper", DEFAULT_CONFIG["modules"]["sqlmap"]["tamper"])),
+        sqlmap_data=str(sqlmap_mod.get("data", DEFAULT_CONFIG["modules"]["sqlmap"]["data"])),
         hydra_binary=hydra_mod.get("binary", DEFAULT_CONFIG["modules"]["hydra"]["binary"]),
         hydra_timeout_sec=int(hydra_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["hydra"]["timeout_sec"])),
         hydra_wordlist=str(hydra_mod.get("wordlist", DEFAULT_CONFIG["modules"]["hydra"]["wordlist"])),
