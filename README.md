@@ -170,6 +170,7 @@ accidentally ships):
 | `ghrecon` | none | GitHub API only; set `SABER_GITHUB_TOKEN` for rate limit + code search |
 | `sqlmap` | sqlmap | source zip — runs via the venv interpreter; POST form bodies via `modules.sqlmap.data` |
 | `php2shell` | php2shell 1.3.0 | repo copy (aarsaputra/php2shell, GPL-3.0) — `php2shell.py` + `lib/` staged into `tools/php2shell` (gitignored, re-copy from the repo to update); runs via the venv interpreter, `curl_cffi` optional |
+| `wpauth` | none | pure-Python audit permukaan otentikasi WordPress (port dari tooltest) — 1 request per surface, tanpa biner |
 | `hydra` | THC-Hydra | **WSL2** — no Windows build exists; `sudo apt install -y hydra` inside WSL once. The committed `tools/hydra/hydra_wsl.py` bridge runs it from Windows (wordlist paths remapped to `/mnt/…`) |
 | `capture` | tshark 4.4 | Wireshark portable build extracted into `tools/wireshark` (no install); needs Npcap + admin at runtime |
 | `mimikatz` | mimikatz | **manual** — Defender quarantines the archive on download. Fetch it yourself and set `modules.mimikatz.binary` |

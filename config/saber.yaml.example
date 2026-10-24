@@ -163,6 +163,15 @@ modules:
     php2shell_profile: ""      # "" (tool default: bookworm) | lab
     php2shell_proxy: ""        # e.g. http://127.0.0.1:8080 (Burp)
 
+  # Active: WordPress authentication surface audit (pure Python, no binary).
+  # One request per surface — REST user enum, XML-RPC multicall, Basic Auth,
+  # wp-login protection. The login check sends exactly one known-wrong
+  # credential and only looks for rejection markers, never a success; the
+  # dummy password is never written to evidence.
+  wpauth:
+    wpauth_timeout_sec: 15    # per-request timeout
+    wpauth_login_probe: true  # false → read-only probes (no wp-login POST)
+
   # Exploit: online credential guessing. Two-stage: -e nsr first (empty /
   # same-as-login / reversed — three quiet guesses), then an optional
   # wordlist. `-f` stops at the first hit. max_attempts truncates the

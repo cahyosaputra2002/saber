@@ -30,6 +30,7 @@ _MODULES = [
     "saber.plugins.rdns",
     "saber.plugins.hydra",
     "saber.plugins.php2shell",
+    "saber.plugins.wpauth",
 ]
 
 

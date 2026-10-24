@@ -91,6 +91,7 @@ ada — jalankan `scan` dulu.
 | `ghrecon` | passive | OSINT repo GitHub org target (leak, repo sensitif) | optional: `SABER_GITHUB_TOKEN` |
 | `sqlmap` | exploit | Deteksi + eksploitasi SQL injection | `tools/sqlmap/sqlmap.py` |
 | `php2shell` | exploit | RCE chain CVE-2026-109619, proof-of-access (mod_php + prefork) | `tools/php2shell/php2shell.py` |
+| `wpauth` | active | Audit permukaan otentikasi WordPress: REST user enum, XML-RPC multicall, Basic Auth, proteksi wp-login — 1 request per surface | - (pure Python) |
 | `capture` | active | Rekam pcap per target (tshark) + sha256 chain of custody | `tshark` + Npcap + admin |
 | `mimikatz` | exploit | Post-ex: ekstrak kredensial LSASS (direct atau via session MSF) | `mimikatz.exe` (manual) |
 | `burp` | active | Scan via Burp Suite Pro REST API (launch + poll + issues) | Burp Pro berjalan + API key |
@@ -307,6 +308,35 @@ modules:
     php2shell_force: false     # true → paksa walau preflight TIDAK siap
     php2shell_profile: ""      # "" (tool default: bookworm) | lab
     php2shell_proxy: ""        # mis. http://127.0.0.1:8080
+```
+
+### `wpauth`
+
+Active: audit permukaan otentikasi WordPress, masing-masing permukaan tepat
+satu request — port modul `wpauth` dari tooltest ke kontrak saber. Empat
+permukaan: enumerasi user REST `/wp-json/wp/v2/users/` (satu finding `low`
+per user — bahan tebakan wp-login), XML-RPC `system.multicall` (`medium`,
+amplifier brute-force ratusan tebakan per request), Basic Auth di REST API
+(`medium` kalau header dummy validasi sebagai kredensial), dan proteksi
+brute-force `wp-login.php` (`medium` kalau absen).
+
+Check login mengirim satu kredensial dummy yang pasti salah dan hanya mencari
+penanda penolakan (limit-login/captcha/rate-limit) — bukan brute-force, dan
+password dummy tidak pernah ditulis ke evidence. Tetap `active` karena ada
+POST; `wpauth_login_probe: false` menjadikannya read-only murni. `--dry-run`
+mencatat keempat URL tanpa trafik.
+
+```bash
+python -m saber scan http://target.test --modules wpauth --dry-run
+python -m saber scan http://target.test --modules wpauth --yes
+python -m saber scan target.test --modules wpauth --yes   # scheme diprobe
+```
+
+```yaml
+modules:
+  wpauth:
+    wpauth_timeout_sec: 15    # per-request timeout
+    wpauth_login_probe: true  # false → read-only, tanpa POST ke wp-login
 ```
 
 ### `hydra`

@@ -68,6 +68,9 @@ DEFAULT_CONFIG = {
         "php2shell": {"binary": None, "cmd": "id", "allow_cmd": [],
                       "force": False, "timeout_sec": 600,
                       "offsets_file": "", "profile": "", "proxy": ""},
+        # wpauth: WordPress authentication surface audit (1 request per
+        # surface). login_probe false = read-only probes, no wp-login POST.
+        "wpauth": {"timeout_sec": 15, "login_probe": True},
         "hydra": {"binary": None, "timeout_sec": 600, "wordlist": "",
                   "max_attempts": 0},   # 0 = no cap beyond the wordlist
         "capture": {"binary": None, "interface": "", "duration_sec": 60,
@@ -156,6 +159,9 @@ class GuardrailConfig:
     php2shell_offsets_file: str = ""
     php2shell_profile: str = ""     # "" = tool default (bookworm) | lab
     php2shell_proxy: str = ""
+    # --- wpauth (WordPress authentication surface audit) -------------------
+    wpauth_timeout_sec: int = 15
+    wpauth_login_probe: bool = True
     hydra_binary: str | None = None
     hydra_timeout_sec: int = 600
     hydra_wordlist: str = ""
@@ -222,6 +228,22 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     ex = g.get("exploit") or {}
     al = g.get("audit_log") or {}
     mods = (data or {}).get("modules") or {}
+    # The shipped saber.yaml.example and docs/reference.md document keys with
+    # the module prefix (modules.sqlmap.sqlmap_binary); DEFAULT_CONFIG and the
+    # getters below use bare keys (modules.sqlmap.binary). Accept both: a
+    # prefixed key fills in for the bare one (bare wins when both are set), so
+    # nothing documented is ever silently ignored.
+    for mod_name, mod_cfg in list(mods.items()):
+        if not isinstance(mod_cfg, dict):
+            continue
+        prefixed = {k: v for k, v in mod_cfg.items()
+                    if isinstance(k, str) and k.startswith(f"{mod_name}_")}
+        if not prefixed:
+            continue
+        merged = dict(mod_cfg)
+        for pk, v in prefixed.items():
+            merged.setdefault(pk[len(mod_name) + 1:], v)
+        mods[mod_name] = merged
     triage_mod = mods.get("triage") or {}
     exploit_mod = mods.get("exploit") or {}
     nmap_mod = mods.get("nmap") or {}
@@ -232,6 +254,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     ghrecon_mod = mods.get("ghrecon") or {}
     sqlmap_mod = mods.get("sqlmap") or {}
     php2shell_mod = mods.get("php2shell") or {}
+    wpauth_mod = mods.get("wpauth") or {}
     hydra_mod = mods.get("hydra") or {}
     capture_mod = mods.get("capture") or {}
     mimikatz_mod = mods.get("mimikatz") or {}
@@ -295,6 +318,8 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         php2shell_offsets_file=str(php2shell_mod.get("offsets_file", DEFAULT_CONFIG["modules"]["php2shell"]["offsets_file"])),
         php2shell_profile=str(php2shell_mod.get("profile", DEFAULT_CONFIG["modules"]["php2shell"]["profile"])),
         php2shell_proxy=str(php2shell_mod.get("proxy", DEFAULT_CONFIG["modules"]["php2shell"]["proxy"])),
+        wpauth_timeout_sec=int(wpauth_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["wpauth"]["timeout_sec"])),
+        wpauth_login_probe=bool(wpauth_mod.get("login_probe", DEFAULT_CONFIG["modules"]["wpauth"]["login_probe"])),
         hydra_binary=hydra_mod.get("binary", DEFAULT_CONFIG["modules"]["hydra"]["binary"]),
         hydra_timeout_sec=int(hydra_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["hydra"]["timeout_sec"])),
         hydra_wordlist=str(hydra_mod.get("wordlist", DEFAULT_CONFIG["modules"]["hydra"]["wordlist"])),

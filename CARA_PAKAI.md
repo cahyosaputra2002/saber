@@ -70,6 +70,7 @@ Ganti `192.168.100.1` dengan target Tuan.
 | `ghrecon` | passive | OSINT repo GitHub org: repo publik, org metadata, code search secret | `SABER_GITHUB_TOKEN` (opsional, anon juga jalan)
 | `sqlmap` | exploit | Deteksi + eksploitasi SQL injection | `tools/sqlmap` |
 | `php2shell` | exploit | RCE chain CVE-2026-109619, proof-of-access (`id`/`whoami` saja) | `tools/php2shell` |
+| `wpauth` | active | Audit permukaan otentikasi WordPress: REST user enum, XML-RPC multicall, Basic Auth, proteksi wp-login (1 request per surface) | - |
 | `hydra` | exploit | Brute-force kredensial online (SSH, FTP, HTTP, dst.) | WSL2: `sudo apt install -y hydra` + jembatan `tools/hydra/hydra_wsl.py` |
 | `capture` | active | Rekam pcap (tshark) | Npcap + admin |
 | `mimikatz` | exploit | Ekstrak kredensial LSASS | `mimikatz.exe` (manual) + msfrpcd
@@ -184,6 +185,25 @@ Berikan URL + parameter (`?id=1`) biar sqlmap tahu apa yang di-test.
 Form POST (mis. login): isi `modules.sqlmap.data` di `saber.yaml` dengan body
 form (`log=user&pwd=pass`), lalu jalan terhadap URL halaman form — sqlmap
 beralih ke POST dan menguji parameter body.
+
+### wpauth — audit permukaan otentikasi WordPress
+
+```powershell
+.venv\Scripts\python.exe -m saber scan "http://target.test" --scope-file scope.yaml --modules wpauth --no-dry-run
+```
+
+Port modul `wpauth` dari tooltest ke kontrak saber. Empat permukaan diperiksa,
+**masing-masing tepat satu request**: enumerasi user via `/wp-json/wp/v2/users/`
+(satu finding `low` per user), XML-RPC `system.multicall` (`medium` — amplifier
+brute-force ratusan tebakan per request), Basic Auth di REST API (`medium` kalau
+diterima), dan proteksi brute-force `wp-login.php` (`medium` kalau absen).
+
+Check login mengirim **satu** kredensial dummy yang pasti salah, lalu hanya
+mencari penanda penolakan (limit-login, captcha, rate-limit) — ini bukan
+brute-force, dan password dummy tidak pernah ditulis ke evidence. Tetap
+`active` karena ada POST ke target; set `wpauth_login_probe: false` untuk
+mode read-only (GET `wp-login.php` saja). Setiap finding disertai rekomendasi
+remediasi yang relevan di hasil modul.
 
 ### php2shell — RCE PHP (CVE-2026-109619)
 
