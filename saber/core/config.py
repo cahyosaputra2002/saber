@@ -71,6 +71,23 @@ DEFAULT_CONFIG = {
         # wpauth: WordPress authentication surface audit (1 request per
         # surface). login_probe false = read-only probes, no wp-login POST.
         "wpauth": {"timeout_sec": 15, "login_probe": True},
+        # wpa: offline WPA/WPA2-PSK handshake crack (pure stdlib crypto:
+        # PBKDF2/PRF/MIC). No monitor mode, no deauth — the operator supplies
+        # the capture. Recovered PSKs are recorded as sha256-16 only.
+        "wpa": {"wordlist": "", "max_attempts": 0, "threads": 0,
+                "timeout_sec": 3600},
+        # hashcrack: offline hash identification + dictionary attack, ZIP
+        # password recovery, and an optional hashcat GPU bridge (binary
+        # resolved via find_binary). Recovered secrets → sha256-16 only.
+        "hashcrack": {"wordlist": "", "max_attempts": 0, "threads": 0,
+                      "binary": None, "timeout_sec": 3600},
+        # webverify: non-destructive PoC verification (SQLi error/boolean/
+        # time, reflected XSS, CMDi, LFI, open redirect) against a URL that
+        # carries a PAYLOAD placeholder in one parameter value.
+        "webverify": {"timeout_sec": 15, "sleep_sec": 5,
+                      "time_threshold": 4.0, "max_requests": 0},
+        # wireless: read-only netsh WiFi site survey (Windows only).
+        "wireless": {"timeout_sec": 25},
         "hydra": {"binary": None, "timeout_sec": 600, "wordlist": "",
                   "max_attempts": 0},   # 0 = no cap beyond the wordlist
         "capture": {"binary": None, "interface": "", "duration_sec": 60,
@@ -162,6 +179,24 @@ class GuardrailConfig:
     # --- wpauth (WordPress authentication surface audit) -------------------
     wpauth_timeout_sec: int = 15
     wpauth_login_probe: bool = True
+    # --- wpa (offline WPA/WPA2 handshake crack, pure stdlib) --------------
+    wpa_wordlist: str = ""
+    wpa_max_attempts: int = 0          # 0 = no cap beyond the wordlist
+    wpa_threads: int = 0               # 0 = auto (cpu_count - 2, min 2)
+    wpa_timeout_sec: int = 3600
+    # --- hashcrack (offline hash/ZIP dictionary attack + hashcat bridge) ---
+    hashcrack_wordlist: str = ""
+    hashcrack_max_attempts: int = 0    # 0 = no cap beyond the wordlist
+    hashcrack_threads: int = 0         # 0 = auto
+    hashcrack_binary: str | None = None
+    hashcrack_timeout_sec: int = 3600
+    # --- webverify (non-destructive PoC verification) ----------------------
+    webverify_timeout_sec: int = 15
+    webverify_sleep_sec: int = 5       # time-based SQLi sleep length
+    webverify_time_threshold: float = 4.0
+    webverify_max_requests: int = 0    # 0 = no budget cap
+    # --- wireless (read-only netsh site survey, Windows) -------------------
+    wireless_timeout_sec: int = 25
     hydra_binary: str | None = None
     hydra_timeout_sec: int = 600
     hydra_wordlist: str = ""
@@ -255,6 +290,10 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     sqlmap_mod = mods.get("sqlmap") or {}
     php2shell_mod = mods.get("php2shell") or {}
     wpauth_mod = mods.get("wpauth") or {}
+    wpa_mod = mods.get("wpa") or {}
+    hashcrack_mod = mods.get("hashcrack") or {}
+    webverify_mod = mods.get("webverify") or {}
+    wireless_mod = mods.get("wireless") or {}
     hydra_mod = mods.get("hydra") or {}
     capture_mod = mods.get("capture") or {}
     mimikatz_mod = mods.get("mimikatz") or {}
@@ -320,6 +359,20 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         php2shell_proxy=str(php2shell_mod.get("proxy", DEFAULT_CONFIG["modules"]["php2shell"]["proxy"])),
         wpauth_timeout_sec=int(wpauth_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["wpauth"]["timeout_sec"])),
         wpauth_login_probe=bool(wpauth_mod.get("login_probe", DEFAULT_CONFIG["modules"]["wpauth"]["login_probe"])),
+        wpa_wordlist=str(wpa_mod.get("wordlist", DEFAULT_CONFIG["modules"]["wpa"]["wordlist"])),
+        wpa_max_attempts=int(wpa_mod.get("max_attempts", DEFAULT_CONFIG["modules"]["wpa"]["max_attempts"])),
+        wpa_threads=int(wpa_mod.get("threads", DEFAULT_CONFIG["modules"]["wpa"]["threads"])),
+        wpa_timeout_sec=int(wpa_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["wpa"]["timeout_sec"])),
+        hashcrack_wordlist=str(hashcrack_mod.get("wordlist", DEFAULT_CONFIG["modules"]["hashcrack"]["wordlist"])),
+        hashcrack_max_attempts=int(hashcrack_mod.get("max_attempts", DEFAULT_CONFIG["modules"]["hashcrack"]["max_attempts"])),
+        hashcrack_threads=int(hashcrack_mod.get("threads", DEFAULT_CONFIG["modules"]["hashcrack"]["threads"])),
+        hashcrack_binary=hashcrack_mod.get("binary", DEFAULT_CONFIG["modules"]["hashcrack"]["binary"]),
+        hashcrack_timeout_sec=int(hashcrack_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["hashcrack"]["timeout_sec"])),
+        webverify_timeout_sec=int(webverify_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["webverify"]["timeout_sec"])),
+        webverify_sleep_sec=int(webverify_mod.get("sleep_sec", DEFAULT_CONFIG["modules"]["webverify"]["sleep_sec"])),
+        webverify_time_threshold=float(webverify_mod.get("time_threshold", DEFAULT_CONFIG["modules"]["webverify"]["time_threshold"])),
+        webverify_max_requests=int(webverify_mod.get("max_requests", DEFAULT_CONFIG["modules"]["webverify"]["max_requests"])),
+        wireless_timeout_sec=int(wireless_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["wireless"]["timeout_sec"])),
         hydra_binary=hydra_mod.get("binary", DEFAULT_CONFIG["modules"]["hydra"]["binary"]),
         hydra_timeout_sec=int(hydra_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["hydra"]["timeout_sec"])),
         hydra_wordlist=str(hydra_mod.get("wordlist", DEFAULT_CONFIG["modules"]["hydra"]["wordlist"])),

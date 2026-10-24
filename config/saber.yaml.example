@@ -172,6 +172,42 @@ modules:
     wpauth_timeout_sec: 15    # per-request timeout
     wpauth_login_probe: true  # false → read-only probes (no wp-login POST)
 
+  # Offline: WPA/WPA2-PSK handshake crack (pure stdlib crypto — PBKDF2/PRF/
+  # MIC; PCAP 802.11 + hccapx parsers). No monitor mode, no deauth: the
+  # operator supplies the capture. Found PSKs are stored as sha256-16, never
+  # plaintext. Emits hashcat hc22000 lines in the result for GPU follow-up.
+  wpa:
+    wpa_wordlist: ""         # absolute or repo-relative path (required)
+    wpa_max_attempts: 0      # 0 = no cap beyond the wordlist
+    wpa_threads: 0           # 0 = auto (cpu_count - 2, min 2)
+    wpa_timeout_sec: 3600
+
+  # Offline: hash identification + dictionary attack on md5/sha1/sha2/ntlm,
+  # ZIP password recovery, and an optional hashcat GPU bridge (binary via
+  # find_binary: arg → env SABER_HASHCAT → PATH). Found secrets → sha256-16.
+  hashcrack:
+    hashcrack_wordlist: ""   # absolute or repo-relative path (required)
+    hashcrack_max_attempts: 0
+    hashcrack_threads: 0     # 0 = auto
+    hashcrack_binary: null   # null → HASHCAT_BINARY env or hashcat on PATH
+    hashcrack_timeout_sec: 3600
+
+  # Active: non-destructive PoC verification of one injectable parameter.
+  # The target string carries a PAYLOAD placeholder in the parameter value,
+  # e.g. http://target.test/search?q=PAYLOAD. Confirms SQLi (error/boolean/
+  # time), reflected XSS, command injection, LFI, and open redirect.
+  webverify:
+    webverify_timeout_sec: 15
+    webverify_sleep_sec: 5       # time-based SQLi sleep length
+    webverify_time_threshold: 4.0
+    webverify_max_requests: 0    # 0 = no budget cap
+
+  # Passive: read-only netsh WiFi site survey (Windows only): interfaces,
+  # nearby networks with security audit (OPEN/WEP flagged), saved profiles.
+  # Targets are not used — this audits the operator's own adapter.
+  wireless:
+    wireless_timeout_sec: 25
+
   # Exploit: online credential guessing. Two-stage: -e nsr first (empty /
   # same-as-login / reversed — three quiet guesses), then an optional
   # wordlist. `-f` stops at the first hit. max_attempts truncates the
