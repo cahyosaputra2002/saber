@@ -38,14 +38,16 @@ class LlmError(RuntimeError):
 class HttpLlmClient:
     """Production client. Talks to any OpenAI-compatible /chat/completions API.
 
-    Defaults assume a local server (e.g. llama.cpp / LM Studio on 1234) so a
-    fully offline engagement works out of the box; point base_url at a hosted
-    endpoint only when the operator accepts that finding data leaves the box.
+    Defaults assume a local server (the muskun gateway on 8642 on this host)
+    so a fully offline engagement works out of the box; point base_url at a
+    hosted endpoint only when the operator accepts that finding data leaves
+    the box. When the endpoint is down, callers fall back to deterministic
+    ranking — see the triage plugin.
     """
 
-    base_url: str = "http://127.0.0.1:1234/v1"
-    model: str = "local"
-    api_key_env: str = "SABER_LLM_API_KEY"
+    base_url: str = "http://127.0.0.1:8642/v1"
+    model: str = "hermes-agent"
+    api_key_env: str = "API_SERVER_KEY"
     timeout_sec: int = 60
     max_tokens: int = 2048
     temperature: float = 0.2

@@ -88,16 +88,19 @@ module list:
 python -m saber scan 10.10.14.1 --scope-file scope.yaml --modules vulnscan,triage
 ```
 
-The endpoint defaults to a **local** model server (`http://127.0.0.1:1234/v1`,
-any OpenAI-compatible API: llama.cpp, LM Studio, Ollama's compat layer) so
-finding data does not leave the box by default. Override in `saber.yaml`:
+The endpoint defaults to the **local muskun API** (`http://127.0.0.1:8642/v1`,
+an OpenAI-compatible gateway on this host; point `llm_base_url` at any other
+OpenAI-compatible endpoint in `saber.yaml` instead) so finding data does not
+leave the box by default. If the gateway is unreachable, triage logs
+`triage.llm_failed` and falls back to deterministic ranking — the run never
+fails because the model is down. Override in `saber.yaml`:
 
 ```yaml
 modules:
   triage:
-    llm_base_url: "http://127.0.0.1:1234/v1"
-    llm_model: "local"
-    llm_api_key_env: "SABER_LLM_API_KEY"   # env var name, not the key itself
+    llm_base_url: "http://127.0.0.1:8642/v1"
+    llm_model: "hermes-agent"
+    llm_api_key_env: "API_SERVER_KEY"   # env var name, not the key itself
     llm_timeout_sec: 60
     llm_max_tokens: 2048
 ```
@@ -105,7 +108,7 @@ modules:
 Set the key in the environment, never in the config file:
 
 ```bash
-export SABER_LLM_API_KEY=sk-...
+export API_SERVER_KEY=***
 ```
 
 **Fallback contract:** if the model is unreachable, returns non-JSON, or drops

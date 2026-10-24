@@ -34,9 +34,9 @@ DEFAULT_CONFIG = {
         "recon": {"rate_limit_per_sec": 10},
         "scan": {"nuclei_templates": "default"},
         "triage": {
-            "llm_base_url": "http://127.0.0.1:1234/v1",
-            "llm_model": "local",
-            "llm_api_key_env": "SABER_LLM_API_KEY",
+            "llm_base_url": "http://127.0.0.1:8642/v1",
+            "llm_model": "hermes-agent",
+            "llm_api_key_env": "API_SERVER_KEY",
             "llm_timeout_sec": 60,
             "llm_max_tokens": 2048,
             # CISA KEV catalog: opt-in refresh, offline scoring otherwise.
@@ -134,9 +134,9 @@ class GuardrailConfig:
     msfrpc_port: int = 55552
     msfrpc_ssl: bool = True
     msfrpc_password: str = "msf"
-    llm_base_url: str = "http://127.0.0.1:1234/v1"
-    llm_model: str = "local"
-    llm_api_key_env: str = "SABER_LLM_API_KEY"
+    llm_base_url: str = "http://127.0.0.1:8642/v1"
+    llm_model: str = "hermes-agent"
+    llm_api_key_env: str = "API_SERVER_KEY"
     llm_timeout_sec: int = 60
     llm_max_tokens: int = 2048
     exploit_specs: list = field(default_factory=list)

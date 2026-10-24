@@ -32,14 +32,16 @@ guardrails:
 modules:
   # --- LLM triage (phase 4) ---------------------------------------------
   # Passive: ranks findings already in saber.db by real exploitability.
-  # Endpoint defaults to a LOCAL model server so engagement data does not
-  # leave the box. Pointing it at a hosted API is exfiltration — the endpoint
-  # used is recorded in the audit log on every run.
+  # Endpoint defaults to the LOCAL muskun API (OpenAI-compatible gateway,
+  # 127.0.0.1:8642) so engagement data does not leave the box. Pointing it
+  # at a hosted API is exfiltration — the endpoint used is recorded in the
+  # audit log on every run. Fallback is automatic: if the gateway is down,
+  # triage logs triage.llm_failed and ranks deterministically.
   triage:
-    llm_base_url: "http://127.0.0.1:1234/v1"
-    llm_model: local
+    llm_base_url: "http://127.0.0.1:8642/v1"
+    llm_model: hermes-agent
     # NAME of the env var holding the key — never the key itself.
-    llm_api_key_env: SABER_LLM_API_KEY
+    llm_api_key_env: API_SERVER_KEY
     llm_timeout_sec: 60
     llm_max_tokens: 2048
     # CISA KEV catalog extends the known-exploited CVE list used in scoring.

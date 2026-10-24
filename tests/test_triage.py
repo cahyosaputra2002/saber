@@ -61,7 +61,7 @@ def test_triage_ranks_via_model(ctx: ModuleContext) -> None:
     out = TriagePlugin(client=model).run(["victim.test"], ctx)
 
     res = out["results"][0]
-    assert res["source"] == "model:local"
+    assert res["source"] == "model:hermes-agent"
     assert [r["finding_id"] for r in res["ranked"]] == [b, a]
     assert res["ranked"][0]["rank"] == 1
 
@@ -149,7 +149,7 @@ def test_triage_accepts_fenced_json(ctx: ModuleContext) -> None:
 
     out = TriagePlugin(client=model).run(["victim.test"], ctx)
 
-    assert out["results"][0]["source"] == "model:local"
+    assert out["results"][0]["source"] == "model:hermes-agent"
 
 
 def test_triage_no_findings_reports_cleanly(ctx: ModuleContext) -> None:
