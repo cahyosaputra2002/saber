@@ -52,6 +52,19 @@ modules:
     # kev_url: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
     # kev_cache_path: data/kev_cves.json
 
+  # --- Notifications (opt-in) ---------------------------------------------
+  # Ping Telegram saat finding severity >= min_severity muncul di akhir run.
+  # Token + chat id dibaca dari ENV VAR saat mengirim — NAMA saja di sini,
+  # nilai tidak pernah masuk config/kode/git. Dedupe per engagement DB:
+  # re-run engagement yang sama diam, engagement baru (DB baru) mulai bersih.
+  # Kirim gagal TIDAK ditandai sudah-dikirim → run berikutnya mencoba lagi,
+  # dan error notifikasi tidak pernah mematikan scan.
+  notify:
+    notify_telegram: false          # opt-in: true untuk aktifkan
+    notify_min_severity: critical   # critical saja secara default
+    notify_bot_token_env: TELEGRAM_BOT_TOKEN
+    notify_chat_id_env: TELEGRAM_CHAT_ID
+
   # --- Exploit (phase 3) -------------------------------------------------
   # Drives msfrpcd running in WSL2. WSL2 forwards 127.0.0.1 to Windows
   # automatically, so the default below needs no editing on the Windows side.

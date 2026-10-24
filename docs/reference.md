@@ -99,6 +99,26 @@ temuan; edit sesuai konteks sebelum dikirim. `report.json` tetap ditulis
 karena menjadi `--prev` untuk run berikutnya. **Exit 2** untuk style salah
 atau file `--prev` tidak ada.
 
+### Notifikasi Telegram (opt-in, di `modules.notify`)
+
+```yaml
+modules:
+  notify:
+    notify_telegram: true
+    notify_min_severity: critical
+    notify_bot_token_env: TELEGRAM_BOT_TOKEN
+    notify_chat_id_env: TELEGRAM_CHAT_ID
+```
+
+Di akhir setiap `scan`, finding dengan severity >= `notify_min_severity`
+diping ke chat. Token + chat id dibaca dari env var saat mengirim — config
+hanya menampung NAMA env var, nilai tidak pernah masuk config/kode/git.
+Dedupe per engagement DB (`tabel notified` di `saber.db`): re-run
+engagement yang sama diam, engagement baru (DB baru) mulai bersih. Kirim
+gagal tidak ditandai sudah-dikirim → run berikutnya mencoba lagi; error
+notifikasi tidak pernah mematikan scan. Pesan hanya berisi module, title,
+target, dan perintah laporan — evidence/secret tidak pernah masuk chat.
+
 ## Modul
 
 | Modul | Risk | Kegunaan | Dependency |

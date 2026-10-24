@@ -152,6 +152,18 @@ high 10 / medium 4 / low 1 / info 0). The anchored-outcome section is
 deliberately a manual fill-in — saber does not model business flows.
 `report.json` is still written so it can serve as `--prev` for the next run.
 
+### Telegram notifications (opt-in)
+
+Set `modules.notify.notify_telegram: true` in `saber.yaml` and export
+`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` in the environment (the config
+carries only the env var names, never the values). At the end of every
+`scan`, findings at/above `notify_min_severity` (default `critical`) are
+pinged to the chat — one message per finding, deduped per engagement
+database, so a re-run stays quiet while a fresh engagement starts clean. A
+failed send is never marked as notified (the next run retries) and a
+notification error never fails the scan. The pattern is lifted from the
+Mata Elang alert bridge: stdlib urllib only, no new dependencies.
+
 ### Nuclei binary
 
 `vulnscan` shells out to the external `nuclei` binary. Resolve order:

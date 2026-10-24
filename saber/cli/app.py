@@ -8,7 +8,8 @@ from pathlib import Path
 import typer
 
 from .. import __version__
-from ..core import (EvidenceStore, ModuleContext, Scope, ScopeGate, load_config)
+from ..core import (EvidenceStore, GuardrailConfig, ModuleContext, Scope,
+                    ScopeGate, load_config)
 from ..core.registry import registry
 
 app = typer.Typer(
@@ -82,6 +83,32 @@ def guardrail_report(
     else:
         for w in warnings:
             typer.echo(f"[!] {w}")
+
+
+def _notify_after_scan(store: "EvidenceStore", cfg: "GuardrailConfig") -> None:
+    """Opt-in Telegram ping for findings at/above notify_min_severity.
+
+    Plumbing only: a notification problem must never fail the scan that
+    produced the findings — failures are echoed and the next run retries
+    (a failed send is not marked as notified in the dedupe gate).
+    """
+    from ..core.notify import TelegramNotifier, notify_critical_findings
+
+    if not cfg.notify_telegram:
+        return
+    notifier = TelegramNotifier(bot_token_env=cfg.notify_bot_token_env,
+                                chat_id_env=cfg.notify_chat_id_env)
+    try:
+        results = notify_critical_findings(store, cfg.notify_min_severity,
+                                           notifier)
+    except Exception as exc:
+        typer.echo(f"    [!] notify: unexpected error ({type(exc).__name__})")
+        return
+    for r in results:
+        if r.get("ok"):
+            typer.echo(f"    [telegram] notified: {r['key']}")
+        else:
+            typer.echo(f"    [!] notify failed: {r.get('error', '?')}")
 
 
 @app.command()
@@ -177,6 +204,7 @@ def scan(
                     typer.echo(f"      [!] {res['error']}")
             else:
                 typer.echo(f"    {res}")
+    _notify_after_scan(store, ctx.config)
     store.close()
 
 

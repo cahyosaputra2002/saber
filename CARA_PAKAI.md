@@ -23,7 +23,9 @@ Semua command di bawah ditulis lengkap dengan `.venv\Scripts\python.exe -m saber
 | `check <target>` | Cek apakah target boleh diserang | Tidak
 | `guardrail-report` | Lihat pengaturan pengaman | Tidak
 | `scan <target>` | Jalankan modul (recon, vulnscan, triage, exploit + 10 modul tool, lihat bawah) | **Ya** |
-| `report` | Bikin laporan Markdown + JSON | Tidak
+| `report` | Bikin laporan Markdown + JSON | Tidak |
+| `report --style flowaudit` | Laporan klien format audit (verdict, backlog P0/P1/P2, rerun diff, health score) | Tidak |
+| `notify` (config) | Ping Telegram untuk finding critical (opt-in, token dari env) | Ya (env) |
 
 ## Urutan pakai
 

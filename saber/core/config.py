@@ -47,6 +47,12 @@ DEFAULT_CONFIG = {
         "exploit": {"msfrpc_host": "127.0.0.1", "msfrpc_port": 55552,
                     "msfrpc_ssl": True, "msfrpc_password": "msf",
                     "exploit_specs": [], "post_commands": []},
+        # --- notifications (plumbing, not a plugin — CLI calls it post-run) ---
+        # Opt-in. Token + chat id are read from env vars at send time;
+        # only the env var NAMES live here, never values.
+        "notify": {"telegram": False, "min_severity": "critical",
+                   "bot_token_env": "TELEGRAM_BOT_TOKEN",
+                   "chat_id_env": "TELEGRAM_CHAT_ID"},
 
         # --- tool integrations ------------------------------------------------
         # Every tool plugin resolves its binary as:
@@ -137,6 +143,10 @@ class GuardrailConfig:
     llm_base_url: str = "http://127.0.0.1:8642/v1"
     llm_model: str = "hermes-agent"
     llm_api_key_env: str = "API_SERVER_KEY"
+    notify_telegram: bool = False
+    notify_min_severity: str = "critical"
+    notify_bot_token_env: str = "TELEGRAM_BOT_TOKEN"
+    notify_chat_id_env: str = "TELEGRAM_CHAT_ID"
     llm_timeout_sec: int = 60
     llm_max_tokens: int = 2048
     exploit_specs: list = field(default_factory=list)
@@ -285,6 +295,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
             merged.setdefault(pk[len(mod_name) + 1:], v)
         mods[mod_name] = merged
     triage_mod = mods.get("triage") or {}
+    notify_mod = mods.get("notify") or {}
     exploit_mod = mods.get("exploit") or {}
     nmap_mod = mods.get("nmap") or {}
     nikto_mod = mods.get("nikto") or {}
@@ -322,6 +333,10 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         llm_api_key_env=str(triage_mod.get("llm_api_key_env", DEFAULT_CONFIG["modules"]["triage"]["llm_api_key_env"])),
         llm_timeout_sec=int(triage_mod.get("llm_timeout_sec", DEFAULT_CONFIG["modules"]["triage"]["llm_timeout_sec"])),
         llm_max_tokens=int(triage_mod.get("llm_max_tokens", DEFAULT_CONFIG["modules"]["triage"]["llm_max_tokens"])),
+        notify_telegram=bool(notify_mod.get("telegram", DEFAULT_CONFIG["modules"]["notify"]["telegram"])),
+        notify_min_severity=str(notify_mod.get("min_severity", DEFAULT_CONFIG["modules"]["notify"]["min_severity"])),
+        notify_bot_token_env=str(notify_mod.get("bot_token_env", DEFAULT_CONFIG["modules"]["notify"]["bot_token_env"])),
+        notify_chat_id_env=str(notify_mod.get("chat_id_env", DEFAULT_CONFIG["modules"]["notify"]["chat_id_env"])),
         msfrpc_host=str(exploit_mod.get("msfrpc_host", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_host"])),
         msfrpc_port=int(exploit_mod.get("msfrpc_port", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_port"])),
         msfrpc_ssl=bool(exploit_mod.get("msfrpc_ssl", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_ssl"])),
