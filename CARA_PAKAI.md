@@ -71,6 +71,10 @@ Ganti `192.168.100.1` dengan target Tuan.
 | `sqlmap` | exploit | Deteksi + eksploitasi SQL injection | `tools/sqlmap` |
 | `php2shell` | exploit | RCE chain CVE-2026-109619, proof-of-access (`id`/`whoami` saja) | `tools/php2shell` |
 | `wpauth` | active | Audit permukaan otentikasi WordPress: REST user enum, XML-RPC multicall, Basic Auth, proteksi wp-login (1 request per surface) | - |
+| `wpa` | active | Crack offline handshake WPA/WPA2-PSK dari file capture (.cap/.pcap/.hccapx) + export hc22000 | wordlist |
+| `hashcrack` | active | Identifikasi + crack hash offline (md5/sha1/sha2/ntlm), password ZIP, bridge hashcat GPU (opsional) | wordlist |
+| `webverify` | active | Verifikasi PoC non-destruktif: SQLi (error/boolean/time), XSS refleksi, CMDi, LFI, open redirect | URL dengan placeholder `PAYLOAD` |
+| `wireless` | passive | Survei WiFi read-only (netsh): interface, jaringan sekitar (OPEN/WEP ditandai), profil tersimpan | Windows |
 | `hydra` | exploit | Brute-force kredensial online (SSH, FTP, HTTP, dst.) | WSL2: `sudo apt install -y hydra` + jembatan `tools/hydra/hydra_wsl.py` |
 | `capture` | active | Rekam pcap (tshark) | Npcap + admin |
 | `mimikatz` | exploit | Ekstrak kredensial LSASS | `mimikatz.exe` (manual) + msfrpcd
@@ -204,6 +208,91 @@ brute-force, dan password dummy tidak pernah ditulis ke evidence. Tetap
 `active` karena ada POST ke target; set `wpauth_login_probe: false` untuk
 mode read-only (GET `wp-login.php` saja). Setiap finding disertai rekomendasi
 remediasi yang relevan di hasil modul.
+
+### wpa — crack offline handshake WPA/WPA2
+
+```powershell
+.venv\Scripts\python.exe -m saber scan "C:\captures\handshake.cap" --scope-file scope.yaml --modules wpa --no-dry-run
+```
+
+Cracker offline murni Python (PBKDF2-HMAC-SHA1 → PRF-512 → MIC check,
+kompatibel dengan konvensi aircrack-ng) untuk handshake WPA/WPA2-PSK dari
+file capture `.cap`/`.pcap` (linktype 802.11/radiotap/prism, parser bawaan)
+atau `.hccapx` v4. **Tidak** melakukan monitor mode, deauth, atau injeksi
+frame — file capture disediakan operator. Target modul = path file capture,
+bukan host: tidak ada aksi jaringan, jadi scope gate tidak berlaku (diaudit
+sebagai `wpa.local_artifact`).
+
+Hanya keyver 1 (WPA-HMAC-MD5) dan 2 (WPA2-HMAC-SHA1) yang bisa diverifikasi;
+keyver lain (mis. WPA3) dilaporkan di hasil sebagai tidak didukung. Wordlist
+wajib via `modules.wpa.wordlist` (cap `wpa_max_attempts`, threads
+`wpa_threads`, anggaran waktu `wpa_timeout_sec`). PSK yang ditemukan hanya
+disimpan sebagai sha256-16 (`psk_sha256_16`) — tidak pernah plaintext.
+Handshake yang **tidak** pecah dengan wordlist tetap dilaporkan sebagai
+finding `low` (residual risk untuk laporan). Hasil selalu menyertakan baris
+`hc22000` per handshake untuk lanjutan GPU di hashcat.
+
+### hashcrack — crack hash & password ZIP offline
+
+```powershell
+.venv\Scripts\python.exe -m saber scan "5f4dcc3b5aa765d61d8327deb882cf99" --scope-file scope.yaml --modules hashcrack --no-dry-run
+.venv\Scripts\python.exe -m saber scan "C:\loot\hashes.txt" --modules hashcrack --no-dry-run
+.venv\Scripts\python.exe -m saber scan "C:\loot\arsip.zip" --modules hashcrack --no-dry-run
+```
+
+Tiga mode per target: (1) **hash string** hex tunggal, (2) **file hash**
+(satu hash per baris), (3) **file .zip** terenkripsi. Algoritma dikenali dari
+panjang hex (md5/sha1/sha224/sha256/sha384/sha512; 32-hex berarti md5 **dan**
+ntlm — keduanya diuji, NTLM via implementasi MD4 murni karena OpenSSL 3
+mencabut MD4). ZIP via stdlib `zipfile`; zip AES (WinZip modern)
+jujur dilaporkan tidak didukung. Brute-force **online** sengaja tidak
+di-port — itu ranah hydra di saber.
+
+Wordlist wajib via `modules.hashcrack.wordlist`. Bridge GPU opsional:
+`hashcrack_binary` terresolve via `find_binary` (config → env `HASHCAT_BINARY`
+→ PATH); jika ada, hash jalan di hashcat (mode sesuai algoritma) dan
+hasilnya dipetakan balik. Tanpa hashcat, tetap jalan di CPU. Plaintext yang
+ditemukan hanya disimpan sebagai sha256-16.
+
+### webverify — PoC non-destruktif (SQLi/XSS/CMDi/LFI/redirect)
+
+```powershell
+.venv\Scripts\python.exe -m saber scan "http://target.test/search?q=PAYLOAD" --scope-file scope.yaml --modules webverify --no-dry-run
+```
+
+Beda dengan vulnscan/xray yang menebalk ribuan signature: webverify
+**memverifikasi** satu parameter dengan payload terbatas yang tidak merusak —
+pencarian error SQL, refleksi teks, echo marker shell, delay waktu, dan
+pembacaan file konfigurasi standar. Target HARUS memuat literal `PAYLOAD` di
+nilai parameter; setiap permintaan menggantikan placeholder itu dengan satu
+payload aktual.
+
+ Lima keluarga diuji berurutan: SQLi (error-based, boolean via perubahan
+ukuran respons vs baseline, time-based via `webverify_sleep_sec` +
+`webverify_time_threshold`), XSS refleksi (baseline harus merefleksikan
+marker; hanya payload dengan metakarakter HTML yang count), CMDi (marker
+`ptk${IFS}probe` hanya dianggap eksekusi **setelah** ekspansi shell —
+refleksi mentah eksplisit ditolak), LFI (marka `/etc/passwd`/`win.ini` +
+jalur `php://filter` base64), dan open redirect (header Location dengan
+`follow_redirects=False`). `webverify_max_requests` membatasi anggaran permintaan.
+
+### wireless — survei WiFi read-only (netsh)
+
+```powershell
+.venv\Scripts\python.exe -m saber scan local --scope-file scope.yaml --modules wireless --no-dry-run
+```
+
+Hanya Windows (netsh), dan hanya perintah read-only: interface aktif,
+jaringan di sekitar (`netsh wlan show networks mode=bssid`), dan profil
+tersimpan. Pembacaan kunci tersimpan (`key=clear`) sengaja **tidak**
+diikutsertakan — itu ekstraksi rahasia lokal, dilakukan operator secara
+manual bila diperlukan. Target tidak digunakan sebagai tujuan jaringan:
+modul ini mengaudit adapter operator sendiri (diaudit sebagai
+`wireless.start`).
+
+Jaringan terbuka (OPEN) jadi finding `medium`, WEP jadi `high` (enkripsi
+usang), WPA2/3-Personal muncul di hasil tanpa finding. Bila adapter WiFi
+mati/tidak ada, hasil kosong dengan audit — bukan error.
 
 ### php2shell — RCE PHP (CVE-2026-109619)
 

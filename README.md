@@ -171,6 +171,10 @@ accidentally ships):
 | `sqlmap` | sqlmap | source zip — runs via the venv interpreter; POST form bodies via `modules.sqlmap.data` |
 | `php2shell` | php2shell 1.3.0 | repo copy (aarsaputra/php2shell, GPL-3.0) — `php2shell.py` + `lib/` staged into `tools/php2shell` (gitignored, re-copy from the repo to update); runs via the venv interpreter, `curl_cffi` optional |
 | `wpauth` | none | pure-Python audit permukaan otentikasi WordPress (port dari tooltest) — 1 request per surface, tanpa biner |
+| `wpa` | none | pure-stdlib offline WPA/WPA2-PSK handshake crack (PBKDF2/PRF/MIC, pcap 802.11 + hccapx parser, aircrack-compatible); emits hc22000 lines for hashcat follow-up |
+| `hashcrack` | optional hashcat | offline hash identification + dictionary attack (md5/sha1/sha2/ntlm incl. a pure-Python MD4) + ZIP recovery + optional hashcat GPU bridge |
+| `webverify` | none | pure-Python non-destructive PoC verification (SQLi error/boolean/time, reflected XSS, CMDi, LFI, open redirect) — port dari tooltest |
+| `wireless` | netsh (Windows) | read-only WiFi site survey: interfaces, nearby networks (OPEN/WEP flagged), saved profiles |
 | `hydra` | THC-Hydra | **WSL2** — no Windows build exists; `sudo apt install -y hydra` inside WSL once. The committed `tools/hydra/hydra_wsl.py` bridge runs it from Windows (wordlist paths remapped to `/mnt/…`) |
 | `capture` | tshark 4.4 | Wireshark portable build extracted into `tools/wireshark` (no install); needs Npcap + admin at runtime |
 | `mimikatz` | mimikatz | **manual** — Defender quarantines the archive on download. Fetch it yourself and set `modules.mimikatz.binary` |

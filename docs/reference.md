@@ -92,6 +92,10 @@ ada — jalankan `scan` dulu.
 | `sqlmap` | exploit | Deteksi + eksploitasi SQL injection | `tools/sqlmap/sqlmap.py` |
 | `php2shell` | exploit | RCE chain CVE-2026-109619, proof-of-access (mod_php + prefork) | `tools/php2shell/php2shell.py` |
 | `wpauth` | active | Audit permukaan otentikasi WordPress: REST user enum, XML-RPC multicall, Basic Auth, proteksi wp-login — 1 request per surface | - (pure Python) |
+| `wpa` | active | Crack offline handshake WPA/WPA2-PSK (PBKDF2/PRF/MIC, pcap 802.11 + hccapx) + export hc22000 | wordlist (config) |
+| `hashcrack` | active | Identifikasi + crack hash offline (md5/sha1/sha2/ntlm), ZIP, bridge hashcat GPU opsional | wordlist (config) |
+| `webverify` | active | PoC non-destruktif: SQLi (error/boolean/time), XSS refleksi, CMDi, LFI, open redirect | URL dgn placeholder `PAYLOAD` |
+| `wireless` | passive | Survei WiFi read-only netsh (interface, jaringan sekitar, profil) | Windows (netsh) |
 | `capture` | active | Rekam pcap per target (tshark) + sha256 chain of custody | `tshark` + Npcap + admin |
 | `mimikatz` | exploit | Post-ex: ekstrak kredensial LSASS (direct atau via session MSF) | `mimikatz.exe` (manual) |
 | `burp` | active | Scan via Burp Suite Pro REST API (launch + poll + issues) | Burp Pro berjalan + API key |
@@ -337,6 +341,131 @@ modules:
   wpauth:
     wpauth_timeout_sec: 15    # per-request timeout
     wpauth_login_probe: true  # false → read-only, tanpa POST ke wp-login
+```
+
+### `wpa`
+
+Active (offline): crack handshake WPA/WPA2-PSK dari file capture. Murni
+stdlib: PMK = PBKDF2-HMAC-SHA1 (4096 putaran), PTK = PRF-512, MIC check
+(konvensi Key Information mengikuti aircrack-ng). Parser bawaan untuk pcap
+802.11 (linktype 105/127/119 — radiotap & prism header dilepas), dan hccapx
+v4 (record datar 393 byte, format hcxtools). Tidak ada monitor mode, deauth,
+atau injeksi frame — operator menyediakan capture.
+
+Target = **path file** `.cap`/`.pcap`/`.hccapx`. Karena tidak ada aksi
+jaringan, scope gate tidak berlaku (diaudit `wpa.local_artifact`). keyver 1
+(WPA-HMAC-MD5) dan 2 (WPA2-HMAC-SHA1) diverifikasi; keyver lain masuk hasil
+sebagai tidak didukung. Hasil: handshake → PSK (`critical`, PSK hanya
+sha256-16), handshake tidak pecah setelah wordlist penuh (`low`, bukti
+residual risk), dan baris `hc22000` per handshake untuk lanjutan hashcat.
+
+```bash
+python -m saber scan ./handshake.cap --modules wpa --dry-run
+python -m saber scan ./handshake.cap --modules wpa --yes
+```
+
+```yaml
+modules:
+  wpa:
+    wpa_wordlist: ""        # path wordlist (wajib)
+    wpa_max_attempts: 0     # 0 = tanpa cap
+    wpa_threads: 0          # 0 = auto (cpu_count - 2, min 2)
+    wpa_timeout_sec: 3600   # anggaran wall-clock; deadline diaudit
+```
+
+### `hashcrack`
+
+Active (offline): identifikasi + dictionary attack hash, recovery password
+ZIP, dan bridge hashcat GPU opsional. Target bisa berupa hash hex tunggal,
+file hash (satu per baris), atau file `.zip`. Identifikasi via panjang hex:
+32 → md5/ntlm (dua-duanya diuji — NTLM melalui MD4 murni Python karena
+OpenSSL 3 mencabut MD4), 40 → sha1, 56 → sha224, 64 → sha256, 96 → sha384,
+128 → sha512. Zip via stdlib `zipfile`; zip AES dilaporkan jujur tidak
+didukung. Brute-force online tidak di-port — ranah `hydra`.
+
+Bridge GPU: `hashcrack_binary` terresolve via `find_binary("hashcat", …)`
+(config → env `HASHCAT_BINARY` → PATH). Bila ada, hash mode (-m sesuai
+algoritma: md5 0, ntlm 1000, sha1 100, sha2 1300/1400/1700/1800) jalan di
+hashcat dan hasilnya dipetakan balik (`audit hashcrack.gpu`, finding
+menyimpan `"via": "hashcat"`). Tanpa hashcat → CPU (audit `hashcrack.no_gpu`).
+
+```bash
+python -m saber scan 5f4dcc3b5aa765d61d8327deb882cf99 --modules hashcrack --dry-run
+python -m saber scan ./hashes.txt --modules hashcrack --yes
+python -m saber scan ./arsip.zip --modules hashcrack --yes
+```
+
+```yaml
+modules:
+  hashcrack:
+    hashcrack_wordlist: ""   # wajib
+    hashcrack_max_attempts: 0
+    hashcrack_threads: 0     # 0 = auto
+    hashcrack_binary: null   # null → HASHCAT_BINARY env / PATH
+    hashcrack_timeout_sec: 3600
+```
+
+### `webverify`
+
+Active: verifikasi PoC non-destruktif pada **satu** parameter. Target harus
+memuat literal `PAYLOAD` di nilai parameter (`http://t/search?q=PAYLOAD`);
+setiap permintaan menggantikan placeholder dengan satu payload. Lima
+keluarga berurutan dengan baseline GET (marker `ptkprobe`):
+
+- SQLi: error-based (marka error DB di body), boolean (status sama + delta
+  ukuran > 50 byte vs baseline), time-based (elapsed ≥ threshold via clock
+  yang di-inject — `webverify_sleep_sec` pada payload SLEEP/WAITFOR/pg_sleep)
+- XSS refleksi: baseline harus refleksikan marker; payload dengan
+  metakarakter HTML yang direfleksikan mentah = confirmed; yang ter-encode =
+  low (perlu cek konteks manual)
+- CMDi: marker `ptk${IFS}probe` hanya dianggap tereksekusi **setelah**
+  ekspansi shell (`ptk probe`) muncul tanpa payload mentah — refleksi
+  literal eksplisit ditolak
+- LFI: marka `/etc/passwd`/`win.ini` di body; jalur `php://filter` di-decode
+  base64 sebelum dicek
+- Open redirect: `Location` pada respons 3xx (via `follow_redirects=False`),
+  domain acuan `evil.example.com`
+
+`webverify_max_requests` (>0) menghentikan semuanya saat anggaran habis
+(audit `webverify.budget_exceeded`).
+
+```bash
+python -m saber scan "http://target.test/search?q=PAYLOAD" --modules webverify --dry-run
+python -m saber scan "http://target.test/search?q=PAYLOAD" --modules webverify --yes
+```
+
+```yaml
+modules:
+  webverify:
+    webverify_timeout_sec: 15
+    webverify_sleep_sec: 5       # durasi sleep payload time-based
+    webverify_time_threshold: 4.0
+    webverify_max_requests: 0    # 0 = tanpa anggaran
+```
+
+### `wireless`
+
+Passive: survei WiFi read-only via `netsh` (Windows saja). Tiga perintah
+list-argv (tidak pernah shell string): `wlan show interfaces`,
+`wlan show networks mode=bssid`, `wlan show profiles`. Jaringan terbuka →
+`medium`, WEP → `high` (enkripsi usang), WPA2/3-Personal muncul di hasil
+tanpa finding. Target tidak digunakan sebagai tujuan jaringan — modul
+mengaudit adapter lokal operator (audit `wireless.start`).
+
+Pembacaan kunci tersimpan (`key=clear`) **sengaja tidak diikutsertakan**:
+ekstraksi rahasia lokal di luar lingkup; operator menjalankannya manual.
+Bukan Windows → hasil error bersih dengan audit (`wireless.not_windows`),
+bukan pengecualian.
+
+```bash
+python -m saber scan local --modules wireless --dry-run
+python -m saber scan local --modules wireless --yes
+```
+
+```yaml
+modules:
+  wireless:
+    wireless_timeout_sec: 25
 ```
 
 ### `hydra`
