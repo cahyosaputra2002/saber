@@ -22,5 +22,9 @@ tools/*
 !tools/hydra/
 tools/hydra/*
 !tools/hydra/hydra_wsl.py
+# php2shell-detect: 16 file teks MIT (rules Suricata/Sigma/ModSecurity, scanner,
+# lab, PoC verifier) — sumber ikow/NCSC-NL, masuk dalam git supaya ter-backup.
+!tools/php2shell-detect/
+!tools/php2shell-detect/*
 # working memory, not source
 ACTIVE_TASK_STATE.md

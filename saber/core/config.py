@@ -16,7 +16,9 @@ DEFAULT_CONFIG = {
     "guardrails": {
         "blast_radius": {
             "enabled": True,        # warn when leaving defaults
-            "whitelisted_cves": [],  # empty = no restriction
+            # CVE yang diizinkan untuk diuji (modul php2shell). Empty = tanpa
+            # pembatasan; diisi supaya guardrail eksplisit, bukan terbuka lebar.
+            "whitelisted_cves": ["CVE-2026-109618", "CVE-2026-109619"],
             "max_sessions": 5,
             "session_timeout_sec": 1800,
         },
