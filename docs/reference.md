@@ -90,6 +90,7 @@ ada — jalankan `scan` dulu.
 | `xray` | active | Passive-active webscan chaitin/xray | `tools/xray/xray_windows_amd64.exe` |
 | `ghrecon` | passive | OSINT repo GitHub org target (leak, repo sensitif) | optional: `SABER_GITHUB_TOKEN` |
 | `sqlmap` | exploit | Deteksi + eksploitasi SQL injection | `tools/sqlmap/sqlmap.py` |
+| `php2shell` | exploit | RCE chain CVE-2026-109619, proof-of-access (mod_php + prefork) | `tools/php2shell/php2shell.py` |
 | `capture` | active | Rekam pcap per target (tshark) + sha256 chain of custody | `tshark` + Npcap + admin |
 | `mimikatz` | exploit | Post-ex: ekstrak kredensial LSASS (direct atau via session MSF) | `mimikatz.exe` (manual) |
 | `burp` | active | Scan via Burp Suite Pro REST API (launch + poll + issues) | Burp Pro berjalan + API key |
@@ -270,6 +271,42 @@ modules:
 
 ```bash
 python -m saber scan https://target.test/wp-login.php --modules sqlmap --dry-run
+```
+
+### `php2shell`
+
+Exploit: rantai RCE tanpa otentikasi untuk CVE-2026-109619 (PHP
+`session.upload_progress` stale-global-state UAF) pada mod_php + Apache
+prefork. Tool-nya proof-of-access by design — perintah bukti dibatasi 14 byte
+dan hanya perintah identitas (`id`/`whoami`, plus `php2shell_allow_cmd`);
+`sh`/`bash`/`nc`/`curl` diblokir permanen di dalam tool sendiri. Chain sukses
+jadi finding `critical` dengan output `uid=...` sebagai bukti; deteksi versi
+PHP + verdict jadi finding `info`. Target ditolak preflight (tanpa
+`php2shell_force`) tercatat sebagai `php2shell.refused` lengkap dengan
+pra-syarat yang kurang — evidence yang jujur, bukan klaim "target aman".
+
+```bash
+python -m saber scan http://target.test/index.php --modules php2shell --dry-run
+python -m saber scan http://target.test/index.php --modules php2shell --yes
+python -m saber scan 10.10.14.1 --modules php2shell --yes   # scheme diprobe
+```
+
+Modul selalu menambah `--yes` ke tool: di bawah Saber tool berjalan tanpa tty,
+jadi prompt interaktifnya tidak bisa dijawab dan rantai tidak akan pernah
+jalan — gerbang konfirmasi Saber (`--yes` / `require_confirm`) yang menjadi
+otoritatif. Offset biner PHP bergantung build target: setelah ganti image lab,
+buat ulang dengan `python docker/offsets.py` di repo php2shell dan arahkan
+`modules.php2shell.offsets_file` ke `out/offsets.env`. Tanpa `curl_cffi`
+terpasang tool turun ke urllib (tetap jalan, minus sidik jari TLS JA3).
+
+```yaml
+modules:
+  php2shell:
+    php2shell_cmd: "id"        # maks 14 byte, tanpa operator shell
+    php2shell_allow_cmd: []    # uname, hostname, pwd, ls, cat, df, uptime, who, w, env
+    php2shell_force: false     # true → paksa walau preflight TIDAK siap
+    php2shell_profile: ""      # "" (tool default: bookworm) | lab
+    php2shell_proxy: ""        # mis. http://127.0.0.1:8080
 ```
 
 ### `hydra`

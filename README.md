@@ -12,9 +12,9 @@ by this tool.** Saber logs actions, but logging is not consent.
 Phases 0–5 (foundation, recon, vuln scan, exploitation, LLM triage, reporting)
 — complete and verified end-to-end (exploit tested live against a real
 msfrpcd in WSL2). Triage and reporting are pure-Python and need no daemon.
-Phase 5 adds ten external tool integrations — nmap, nikto, gobuster,
-webexplore, xray, ghrecon, sqlmap, capture (tshark), mimikatz, and burp
-(Burp Suite Pro REST API) — each wrapped as a scope-gated plugin with the
+Phase 5 adds eleven external tool integrations — nmap, nikto, gobuster,
+webexplore, xray, ghrecon, sqlmap, php2shell, capture (tshark), mimikatz, and
+burp (Burp Suite Pro REST API) — each wrapped as a scope-gated plugin with the
 same `risk_level` contract and hermetic tests.
 
 | `saber/plugins/exploit.py` | Metasploit orchestration via msfrpcd — launch modules, collect sessions, run post-ex commands |
@@ -31,7 +31,7 @@ same `risk_level` contract and hermetic tests.
 | `saber/cli/app.py` | `init`, `check`, `scan`, `guardrail-report`, `report` commands |
 | `saber/core/binary.py` | Generic external binary resolver + subprocess runner (arg → env → `tools/` → PATH) |
 | `saber/core/http.py` | Injectable HTTP provider (urllib) for API-driven plugins — ghrecon, burp |
-| `saber/plugins/nmap.py` … `burp.py` | Ten phase-5 tool wrappers — nmap, nikto, gobuster, webexplore, xray, ghrecon, sqlmap, capture, mimikatz, burp |
+| `saber/plugins/nmap.py` … `burp.py` | Eleven phase-5 tool wrappers — nmap, nikto, gobuster, webexplore, xray, ghrecon, sqlmap, php2shell, capture, mimikatz, burp |
 | `saber/plugins/rdns.py` | Passive rDNS enrichment — hostname lookup per IP/CIDR via ip.thc.org (throttled to the service limit) |
 
 ## Guardrail policy
@@ -169,6 +169,7 @@ accidentally ships):
 | `xray` | chaitin/xray 1.9 | release zip |
 | `ghrecon` | none | GitHub API only; set `SABER_GITHUB_TOKEN` for rate limit + code search |
 | `sqlmap` | sqlmap | source zip — runs via the venv interpreter; POST form bodies via `modules.sqlmap.data` |
+| `php2shell` | php2shell 1.3.0 | repo copy (aarsaputra/php2shell, GPL-3.0) — `php2shell.py` + `lib/` staged into `tools/php2shell` (gitignored, re-copy from the repo to update); runs via the venv interpreter, `curl_cffi` optional |
 | `hydra` | THC-Hydra | **WSL2** — no Windows build exists; `sudo apt install -y hydra` inside WSL once. The committed `tools/hydra/hydra_wsl.py` bridge runs it from Windows (wordlist paths remapped to `/mnt/…`) |
 | `capture` | tshark 4.4 | Wireshark portable build extracted into `tools/wireshark` (no install); needs Npcap + admin at runtime |
 | `mimikatz` | mimikatz | **manual** — Defender quarantines the archive on download. Fetch it yourself and set `modules.mimikatz.binary` |

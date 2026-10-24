@@ -63,6 +63,11 @@ DEFAULT_CONFIG = {
                     "max_pages": 5},   # NAME of the env var, never the token
         "sqlmap": {"binary": None, "level": 1, "risk": 1,
                    "timeout_sec": 1200, "tamper": "", "data": ""},
+        # php2shell: CVE-2026-109619 RCE chain (proof-of-access). force stays
+        # false by default: preflight refusal is the evidence you want.
+        "php2shell": {"binary": None, "cmd": "id", "allow_cmd": [],
+                      "force": False, "timeout_sec": 600,
+                      "offsets_file": "", "profile": "", "proxy": ""},
         "hydra": {"binary": None, "timeout_sec": 600, "wordlist": "",
                   "max_attempts": 0},   # 0 = no cap beyond the wordlist
         "capture": {"binary": None, "interface": "", "duration_sec": 60,
@@ -142,6 +147,15 @@ class GuardrailConfig:
     sqlmap_timeout_sec: int = 1200
     sqlmap_tamper: str = ""
     sqlmap_data: str = ""
+    # --- php2shell (CVE-2026-109619 RCE chain, proof-of-access) -----------
+    php2shell_binary: str | None = None
+    php2shell_cmd: str = "id"
+    php2shell_allow_cmd: list = field(default_factory=list)
+    php2shell_force: bool = False
+    php2shell_timeout_sec: int = 600
+    php2shell_offsets_file: str = ""
+    php2shell_profile: str = ""     # "" = tool default (bookworm) | lab
+    php2shell_proxy: str = ""
     hydra_binary: str | None = None
     hydra_timeout_sec: int = 600
     hydra_wordlist: str = ""
@@ -217,6 +231,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     xray_mod = mods.get("xray") or {}
     ghrecon_mod = mods.get("ghrecon") or {}
     sqlmap_mod = mods.get("sqlmap") or {}
+    php2shell_mod = mods.get("php2shell") or {}
     hydra_mod = mods.get("hydra") or {}
     capture_mod = mods.get("capture") or {}
     mimikatz_mod = mods.get("mimikatz") or {}
@@ -272,6 +287,14 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         sqlmap_timeout_sec=int(sqlmap_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["sqlmap"]["timeout_sec"])),
         sqlmap_tamper=str(sqlmap_mod.get("tamper", DEFAULT_CONFIG["modules"]["sqlmap"]["tamper"])),
         sqlmap_data=str(sqlmap_mod.get("data", DEFAULT_CONFIG["modules"]["sqlmap"]["data"])),
+        php2shell_binary=php2shell_mod.get("binary", DEFAULT_CONFIG["modules"]["php2shell"]["binary"]),
+        php2shell_cmd=str(php2shell_mod.get("cmd", DEFAULT_CONFIG["modules"]["php2shell"]["cmd"])),
+        php2shell_allow_cmd=list(php2shell_mod.get("allow_cmd", DEFAULT_CONFIG["modules"]["php2shell"]["allow_cmd"])),
+        php2shell_force=bool(php2shell_mod.get("force", DEFAULT_CONFIG["modules"]["php2shell"]["force"])),
+        php2shell_timeout_sec=int(php2shell_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["php2shell"]["timeout_sec"])),
+        php2shell_offsets_file=str(php2shell_mod.get("offsets_file", DEFAULT_CONFIG["modules"]["php2shell"]["offsets_file"])),
+        php2shell_profile=str(php2shell_mod.get("profile", DEFAULT_CONFIG["modules"]["php2shell"]["profile"])),
+        php2shell_proxy=str(php2shell_mod.get("proxy", DEFAULT_CONFIG["modules"]["php2shell"]["proxy"])),
         hydra_binary=hydra_mod.get("binary", DEFAULT_CONFIG["modules"]["hydra"]["binary"]),
         hydra_timeout_sec=int(hydra_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["hydra"]["timeout_sec"])),
         hydra_wordlist=str(hydra_mod.get("wordlist", DEFAULT_CONFIG["modules"]["hydra"]["wordlist"])),

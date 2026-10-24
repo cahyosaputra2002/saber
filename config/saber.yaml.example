@@ -144,6 +144,25 @@ modules:
     sqlmap_data: ""
     sqlmap_timeout_sec: 1200
 
+  # --- Php2shell (phase 5) -----------------------------------------------
+  # Exploit: CVE-2026-109619 RCE chain (mod_php + prefork), proof-of-access —
+  # the proof command is capped at 14 bytes and limited to identity commands.
+  # force stays false: preflight refusal names what was missing, which is the
+  # honest evidence for a chain that did not fire.
+  php2shell:
+    php2shell_binary: null     # null → tools/php2shell/php2shell.py (via python)
+    php2shell_cmd: "id"        # proof command, max 14 bytes, no shell operators
+    # Extra identity commands beyond id/whoami: uname, hostname, pwd, ls, cat,
+    # df, uptime, who, w, env. sh/bash/nc/curl stay blocked by the tool itself.
+    php2shell_allow_cmd: []
+    php2shell_force: false     # true → run the chain even when not READY
+    php2shell_timeout_sec: 600
+    # Binary offsets depend on the target PHP build: regenerate with
+    # `python docker/offsets.py` in the php2shell repo, then point here.
+    php2shell_offsets_file: ""
+    php2shell_profile: ""      # "" (tool default: bookworm) | lab
+    php2shell_proxy: ""        # e.g. http://127.0.0.1:8080 (Burp)
+
   # Exploit: online credential guessing. Two-stage: -e nsr first (empty /
   # same-as-login / reversed — three quiet guesses), then an optional
   # wordlist. `-f` stops at the first hit. max_attempts truncates the

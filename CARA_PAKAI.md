@@ -69,6 +69,7 @@ Ganti `192.168.100.1` dengan target Tuan.
 | `xray` | active | Webscan chaitin/xray: 819 PoC (XSS, SQLi, SSRF, XXE, path traversal) | `tools/xray`
 | `ghrecon` | passive | OSINT repo GitHub org: repo publik, org metadata, code search secret | `SABER_GITHUB_TOKEN` (opsional, anon juga jalan)
 | `sqlmap` | exploit | Deteksi + eksploitasi SQL injection | `tools/sqlmap` |
+| `php2shell` | exploit | RCE chain CVE-2026-109619, proof-of-access (`id`/`whoami` saja) | `tools/php2shell` |
 | `hydra` | exploit | Brute-force kredensial online (SSH, FTP, HTTP, dst.) | WSL2: `sudo apt install -y hydra` + jembatan `tools/hydra/hydra_wsl.py` |
 | `capture` | active | Rekam pcap (tshark) | Npcap + admin |
 | `mimikatz` | exploit | Ekstrak kredensial LSASS | `mimikatz.exe` (manual) + msfrpcd
@@ -183,6 +184,31 @@ Berikan URL + parameter (`?id=1`) biar sqlmap tahu apa yang di-test.
 Form POST (mis. login): isi `modules.sqlmap.data` di `saber.yaml` dengan body
 form (`log=user&pwd=pass`), lalu jalan terhadap URL halaman form — sqlmap
 beralih ke POST dan menguji parameter body.
+
+### php2shell — RCE PHP (CVE-2026-109619)
+
+```powershell
+.venv\Scripts\python.exe -m saber scan "http://192.168.100.1/index.php" --scope-file scope.yaml --modules php2shell --no-dry-run
+```
+
+Rantai RCE tanpa otentikasi untuk PHP `session.upload_progress`
+(stale-global-state UAF) di mod_php + Apache prefork — target cukup halaman
+PHP biasa, tidak butuh fitur upload atau sesi. Tool-nya **proof-of-access**:
+perintah bukti dibatasi 14 byte dan hanya perintah identitas (`id`/`whoami`,
+bisa ditambah via `php2shell_allow_cmd`), `sh`/`bash`/`nc`/`curl` diblokir
+permanen. Hasil sukses → finding `critical` berisi output `uid=...`; versi PHP +
+verdict → finding `info`.
+
+Host biasa (tanpa skema) otomatis diprobe http/https; berikan URL + path untuk
+halaman spesifik. `force: false` default: target yang gagal preflight ditolak
+dan errornya menyebut pra-syarat yang kurang — gol terakhir adalah bukti bahwa
+rantai tidak meledak, bukan klaim target aman. Set `php2shell_force: true`
+kalau kamu menerima risikonya.
+
+Offset biner PHP berubah setiap ganti image: buat ulang dengan
+`python docker/offsets.py` di repo php2shell, lalu arahkan
+`modules.php2shell.offsets_file` ke `out/offsets.env`. Tanpa `curl_cffi`
+tool tetap jalan (turun ke urllib) tapi kehilangan sidik jari TLS JA3.
 
 ### hydra — brute-force kredensial
 

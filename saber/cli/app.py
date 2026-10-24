@@ -29,6 +29,7 @@ _MODULES = [
     "saber.plugins.routeros",
     "saber.plugins.rdns",
     "saber.plugins.hydra",
+    "saber.plugins.php2shell",
 ]
 
 
