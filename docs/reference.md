@@ -386,9 +386,11 @@ didukung. Brute-force online tidak di-port — ranah `hydra`.
 
 Bridge GPU: `hashcrack_binary` terresolve via `find_binary("hashcat", …)`
 (config → env `HASHCAT_BINARY` → PATH). Bila ada, hash mode (-m sesuai
-algoritma: md5 0, ntlm 1000, sha1 100, sha2 1300/1400/1700/1800) jalan di
+algoritma: md5 0, ntlm 1000, sha1 100, sha2 1300/1400/10800/1700) jalan di
 hashcat dan hasilnya dipetakan balik (`audit hashcrack.gpu`, finding
-menyimpan `"via": "hashcat"`). Tanpa hashcat → CPU (audit `hashcrack.no_gpu`).
+menyimpan `"via": "hashcat"`). Bila bridge resolve, hash mode jalan
+eksklusif di sana (tidak ada fallback CPU diam-diam di belakangnya); tanpa
+hashcat → CPU murni (audit `hashcrack.no_gpu`).
 
 ```bash
 python -m saber scan 5f4dcc3b5aa765d61d8327deb882cf99 --modules hashcrack --dry-run
