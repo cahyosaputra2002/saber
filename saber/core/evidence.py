@@ -87,6 +87,23 @@ class EvidenceStore:
         )
         self._conn.commit()
 
+    def modules_run(self) -> list[str]:
+        """Distinct non-CLI actors in the audit log — the modules that ran.
+
+        Every plugin audits with ``actor=self.name`` (triage audits as
+        ``triage``), so this is the as-run module list, independent of what
+        produced findings. Used by the FlowAudit report's "yang sudah benar"
+        section: modules that ran clean.
+        """
+        if not self.enabled:
+            return []
+        assert self._conn is not None
+        rows = self._conn.execute(
+            "SELECT DISTINCT actor FROM audit_log WHERE actor != 'cli'"
+            " ORDER BY actor"
+        ).fetchall()
+        return [r[0] for r in rows]
+
     # ---------- findings ----------
 
     def record_finding(self, finding: Finding) -> int | None:

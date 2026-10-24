@@ -50,6 +50,11 @@ Semua command di bawah ditulis lengkap dengan `.venv\Scripts\python.exe -m saber
 
 # 8. Laporan
 .venv\Scripts\python.exe -m saber report --scope-file scope.yaml --outdir reports
+
+# 8b. Laporan klien format FlowAudit (verdict, backlog P0/P1/P2, rerun diff):
+.venv\Scripts\python.exe -m saber report --outdir reports --style flowaudit
+# Bukti penutupan setelah klien fix — bandingkan dengan run sebelumnya:
+.venv\Scripts\python.exe -m saber report --outdir reports_v2 --style flowaudit --prev reports\report.json
 ```
 
 Ganti `192.168.100.1` dengan target Tuan.

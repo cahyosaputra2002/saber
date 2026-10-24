@@ -186,10 +186,24 @@ def report(
     outdir: Path = typer.Option(Path("reports"), help="Directory to write report into"),
     name: str = typer.Option("report", help="Output file stem (report.md / report.json)"),
     db: Path = typer.Option(Path("saber.db"), help="Evidence database"),
+    style: str = typer.Option("standard", help="Report style: standard | flowaudit"),
+    prev: Path = typer.Option(None, help="Previous run's report.json — flowaudit rerun diff + health trend"),
 ) -> None:
-    """Generate the engagement report (Markdown + JSON) from recorded evidence."""
-    from ..core.report import build_report, render_json, render_markdown, write_report
+    """Generate the engagement report (Markdown + JSON) from recorded evidence.
 
+    `--style flowaudit` renders the client-facing audit format (verdict ->
+    P0/P1/P2 backlog -> remediasi -> rerun diff -> health score) instead of
+    the operator-facing detail report. Pass `--prev <old>/report.json` from
+    the previous run to produce the closing diff.
+    """
+    import json as _json
+
+    from ..core.report import (build_report, render_flowaudit, render_json,
+                               render_markdown, write_report)
+
+    if style not in ("standard", "flowaudit"):
+        typer.echo(f"[!] unknown style: {style} (standard | flowaudit)")
+        raise typer.Exit(code=2)
     if not db.exists():
         typer.echo(f"[!] evidence database not found: {db} — run `saber scan` first")
         raise typer.Exit(code=2)
@@ -200,6 +214,29 @@ def report(
                        meta={"tool": "saber", "version": __version__,
                              "database": str(db)})
     store.close()
+
+    if style == "flowaudit":
+        prev_rep = None
+        if prev:
+            if not prev.exists():
+                typer.echo(f"[!] previous report not found: {prev}")
+                raise typer.Exit(code=2)
+            prev_rep = _json.loads(prev.read_text(encoding="utf-8"))
+        outdir.mkdir(parents=True, exist_ok=True)
+        md = outdir / f"{name}_flowaudit.md"
+        js = outdir / f"{name}.json"
+        md.write_text(render_flowaudit(rep, prev=prev_rep), encoding="utf-8")
+        # JSON of THIS run is still written: it is the --prev for the next run.
+        js.write_text(render_json(rep), encoding="utf-8")
+        typer.echo(f"[+] wrote {md}")
+        typer.echo(f"[+] wrote {js}")
+        typer.echo(f"[i] {rep['summary']['findings']} finding(s) across"
+                   f" {rep['summary']['targets']} target(s)")
+        # headline preview: verdict + health score
+        text = render_flowaudit(rep, prev=prev_rep)
+        verdict = next((l for l in text.splitlines() if l.startswith("**")), "")
+        typer.echo("\n" + verdict)
+        return
 
     paths = write_report(rep, outdir, name)
     typer.echo(f"[+] wrote {paths['markdown']}")

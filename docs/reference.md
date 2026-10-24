@@ -75,6 +75,30 @@ Tulis `reports/report.md` (summary → triage ranking → raw findings) dan
 sha256 evidence hash untuk chain of custody. **Exit 2** kalau `saber.db` tidak
 ada — jalankan `scan` dulu.
 
+### `report --style flowaudit` — laporan klien (format audit)
+
+```bash
+.venv\Scripts\python.exe -m saber report --outdir reports --style flowaudit
+# Bukti penutupan: bandingkan dengan run sebelumnya:
+.venv\Scripts\python.exe -m saber report --outdir reports_v2 --style flowaudit \
+    --prev reports\report.json
+```
+
+Tulis `reports/report_flowaudit.md` dengan format audit yang klien bayar:
+verdict (layak rilis / belum / tertahan) → **satu** fix utama (temuan
+tertinggi) → backlog tabel P0/P1/P2 (critical→P0, high→P1, medium/low/info→P2)
+→ remediasi siap tempel per kelas temuan → "yang sudah benar" (modul yang
+berjalan 0 finding) → **rerun diff** (closed/new/still-open, identifikasi via
+module+target+title — DB id tidak stabil antar engagement) → health score
+trend (100 − critical 25 / high 10 / medium 4 / low 1 / info 0).
+
+Catatan jujur: bagian "Anchored outcome" sengaja dibiarkan isian manual —
+saber tidak memodelkan alur bisnis, dan mengarang outcome di laporan berbayar
+adalah pemalsuan. Remediasi snippet adalah panduan **generik** per kelas
+temuan; edit sesuai konteks sebelum dikirim. `report.json` tetap ditulis
+karena menjadi `--prev` untuk run berikutnya. **Exit 2** untuk style salah
+atau file `--prev` tidak ada.
+
 ## Modul
 
 | Modul | Risk | Kegunaan | Dependency |

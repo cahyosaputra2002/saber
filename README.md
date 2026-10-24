@@ -132,7 +132,25 @@ findings) and `reports/report.json` (same structure, machine-readable). Every
 finding carries its sha256 evidence hash so a printed finding can be verified
 against `saber.db` — chain of custody. The command fails with exit 2 if the
 evidence database does not exist.
+
+### FlowAudit report (client-facing)
+
+```bash
+python -m saber report --outdir reports --style flowaudit
+# Bukti penutupan (bukti fix klien) — bandingkan dengan run sebelumnya:
+python -m saber report --outdir reports_v2 --style flowaudit \
+    --prev reports/report.json
 ```
+
+`--style flowaudit` renders `reports/report_flowaudit.md` — the client-facing
+audit format: verdict (release-ready / blocked / pending) → one top fix →
+backlog table P0/P1/P2 (critical→P0, high→P1, everything else→P2) →
+copy-paste remediation per finding class → "what is already correct" (modules
+that ran clean) → rerun diff (closed/new/still-open keyed by
+module+target+title, not DB id) → health score trend (100 − critical 25 /
+high 10 / medium 4 / low 1 / info 0). The anchored-outcome section is
+deliberately a manual fill-in — saber does not model business flows.
+`report.json` is still written so it can serve as `--prev` for the next run.
 
 ### Nuclei binary
 
