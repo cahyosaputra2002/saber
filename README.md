@@ -170,6 +170,7 @@ accidentally ships):
 | `ghrecon` | none | GitHub API only; set `SABER_GITHUB_TOKEN` for rate limit + code search |
 | `sqlmap` | sqlmap | source zip — runs via the venv interpreter; POST form bodies via `modules.sqlmap.data` |
 | `php2shell` | php2shell 1.3.0 | repo copy (aarsaputra/php2shell, GPL-3.0) — `php2shell.py` + `lib/` staged into `tools/php2shell` (gitignored, re-copy from the repo to update); runs via the venv interpreter, `curl_cffi` optional |
+| `php2shell-defend` | none | pure-Python passive audit (PHP version/SAPI vs the 21 Oct 2026 advisory); detection rules staged under `tools/php2shell-detect` (ikow/php2shell-poc, MIT + NCSC-NL guidance) — see `docs/php2shell-defend/README.md` |
 | `wpauth` | none | pure-Python audit permukaan otentikasi WordPress (port dari tooltest) — 1 request per surface, tanpa biner |
 | `wpa` | none | pure-stdlib offline WPA/WPA2-PSK handshake crack (PBKDF2/PRF/MIC, pcap 802.11 + hccapx parser, aircrack-compatible); emits hc22000 lines for hashcat follow-up |
 | `hashcrack` | optional hashcat | offline hash identification + dictionary attack (md5/sha1/sha2/ntlm incl. a pure-Python MD4) + ZIP recovery + optional hashcat GPU bridge |

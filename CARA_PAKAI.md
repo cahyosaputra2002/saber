@@ -70,6 +70,7 @@ Ganti `192.168.100.1` dengan target Tuan.
 | `ghrecon` | passive | OSINT repo GitHub org: repo publik, org metadata, code search secret | `SABER_GITHUB_TOKEN` (opsional, anon juga jalan)
 | `sqlmap` | exploit | Deteksi + eksploitasi SQL injection | `tools/sqlmap` |
 | `php2shell` | exploit | RCE chain CVE-2026-109619, proof-of-access (`id`/`whoami` saja) | `tools/php2shell` |
+| `php2shell-defend` | passive | Audit versi PHP + SAPI vs advisory 21 Okt 2026 (8.5.12/8.4.27/8.3.36/8.2.35); EOL → high | - (pure Python) |
 | `wpauth` | active | Audit permukaan otentikasi WordPress: REST user enum, XML-RPC multicall, Basic Auth, proteksi wp-login (1 request per surface) | - |
 | `wpa` | active | Crack offline handshake WPA/WPA2-PSK dari file capture (.cap/.pcap/.hccapx) + export hc22000 | wordlist |
 | `hashcrack` | active | Identifikasi + crack hash offline (md5/sha1/sha2/ntlm), password ZIP, bridge hashcat GPU (opsional) | wordlist |

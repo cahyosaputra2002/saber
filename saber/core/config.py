@@ -68,6 +68,9 @@ DEFAULT_CONFIG = {
         "php2shell": {"binary": None, "cmd": "id", "allow_cmd": [],
                       "force": False, "timeout_sec": 600,
                       "offsets_file": "", "profile": "", "proxy": ""},
+        # php2shell-defend: passive version/SAPI audit for the php2shell CVEs
+        # (read-only GET; dry_run honored). See docs/php2shell-defend/.
+        "php2shell-defend": {"timeout_sec": 15},
         # wpauth: WordPress authentication surface audit (1 request per
         # surface). login_probe false = read-only probes, no wp-login POST.
         "wpauth": {"timeout_sec": 15, "login_probe": True},
@@ -176,6 +179,8 @@ class GuardrailConfig:
     php2shell_offsets_file: str = ""
     php2shell_profile: str = ""     # "" = tool default (bookworm) | lab
     php2shell_proxy: str = ""
+    # --- php2shell-defend (passive version/SAPI audit, read-only) ----------
+    php2shell_defend_timeout_sec: int = 15
     # --- wpauth (WordPress authentication surface audit) -------------------
     wpauth_timeout_sec: int = 15
     wpauth_login_probe: bool = True
@@ -289,6 +294,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     ghrecon_mod = mods.get("ghrecon") or {}
     sqlmap_mod = mods.get("sqlmap") or {}
     php2shell_mod = mods.get("php2shell") or {}
+    php2shell_defend_mod = mods.get("php2shell-defend") or {}
     wpauth_mod = mods.get("wpauth") or {}
     wpa_mod = mods.get("wpa") or {}
     hashcrack_mod = mods.get("hashcrack") or {}
@@ -357,6 +363,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         php2shell_offsets_file=str(php2shell_mod.get("offsets_file", DEFAULT_CONFIG["modules"]["php2shell"]["offsets_file"])),
         php2shell_profile=str(php2shell_mod.get("profile", DEFAULT_CONFIG["modules"]["php2shell"]["profile"])),
         php2shell_proxy=str(php2shell_mod.get("proxy", DEFAULT_CONFIG["modules"]["php2shell"]["proxy"])),
+        php2shell_defend_timeout_sec=int(php2shell_defend_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["php2shell-defend"]["timeout_sec"])),
         wpauth_timeout_sec=int(wpauth_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["wpauth"]["timeout_sec"])),
         wpauth_login_probe=bool(wpauth_mod.get("login_probe", DEFAULT_CONFIG["modules"]["wpauth"]["login_probe"])),
         wpa_wordlist=str(wpa_mod.get("wordlist", DEFAULT_CONFIG["modules"]["wpa"]["wordlist"])),

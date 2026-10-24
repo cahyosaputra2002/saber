@@ -91,6 +91,7 @@ ada — jalankan `scan` dulu.
 | `ghrecon` | passive | OSINT repo GitHub org target (leak, repo sensitif) | optional: `SABER_GITHUB_TOKEN` |
 | `sqlmap` | exploit | Deteksi + eksploitasi SQL injection | `tools/sqlmap/sqlmap.py` |
 | `php2shell` | exploit | RCE chain CVE-2026-109619, proof-of-access (mod_php + prefork) | `tools/php2shell/php2shell.py` |
+| `php2shell-defend` | passive | Audit pasif: versi PHP + SAPI vs advisory 21 Okt 2026 (8.5.12/8.4.27/8.3.36/8.2.35); EOL → high; menuju rules deteksi di `tools/php2shell-detect` | - (pure Python) |
 | `wpauth` | active | Audit permukaan otentikasi WordPress: REST user enum, XML-RPC multicall, Basic Auth, proteksi wp-login — 1 request per surface | - (pure Python) |
 | `wpa` | active | Crack offline handshake WPA/WPA2-PSK (PBKDF2/PRF/MIC, pcap 802.11 + hccapx) + export hc22000 | wordlist (config) |
 | `hashcrack` | active | Identifikasi + crack hash offline (md5/sha1/sha2/ntlm), ZIP, bridge hashcat GPU opsional | wordlist (config) |
