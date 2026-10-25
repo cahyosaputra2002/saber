@@ -209,6 +209,7 @@ accidentally ships):
 | `hashcrack` | optional hashcat | offline hash identification + dictionary attack (md5/sha1/sha2/ntlm incl. a pure-Python MD4) + ZIP recovery + optional hashcat GPU bridge |
 | `webverify` | none | pure-Python non-destructive PoC verification (SQLi error/boolean/time, reflected XSS, CMDi, LFI, open redirect) — port dari tooltest |
 | `wireless` | netsh (Windows) | read-only WiFi site survey: interfaces, nearby networks (OPEN/WEP flagged), saved profiles |
+| `accesscontrol` | none | pure-Python broken access control / IDOR audit: unauthenticated resource fetch, object-reference tampering (id+-1, uuid swap), admin-path vertical probe with soft-404 control — session cookie via env var only |
 | `hydra` | THC-Hydra | **WSL2** — no Windows build exists; `sudo apt install -y hydra` inside WSL once. The committed `tools/hydra/hydra_wsl.py` bridge runs it from Windows (wordlist paths remapped to `/mnt/…`) |
 | `capture` | tshark 4.4 | Wireshark portable build extracted into `tools/wireshark` (no install); needs Npcap + admin at runtime |
 | `mimikatz` | mimikatz | **manual** — Defender quarantines the archive on download. Fetch it yourself and set `modules.mimikatz.binary` |

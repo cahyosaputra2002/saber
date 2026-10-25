@@ -55,6 +55,16 @@ DEFAULT_CONFIG = {
         "notify": {"telegram": False, "min_severity": "critical",
                    "bot_token_env": "TELEGRAM_BOT_TOKEN",
                    "chat_id_env": "TELEGRAM_CHAT_ID"},
+        # --- access control (IDOR / authz) ---
+        # Session cookie lives in an env var: NAME here, value in the shell,
+        # never in config/git. Targets are full URLs with object references.
+        "accesscontrol": {"session_cookie_env": "SABER_SESSION_COOKIE",
+                          "max_requests": 60, "tamper_neighbors": 2,
+                          "timeout_sec": 20,
+                          "admin_paths": ["/admin", "/administrator",
+                                          "/dashboard", "/manage", "/panel",
+                                          "/api/admin", "/api/v1/admin",
+                                          "/api/admin/users"]},
 
         # --- tool integrations ------------------------------------------------
         # Every tool plugin resolves its binary as:
@@ -149,6 +159,13 @@ class GuardrailConfig:
     notify_min_severity: str = "critical"
     notify_bot_token_env: str = "TELEGRAM_BOT_TOKEN"
     notify_chat_id_env: str = "TELEGRAM_CHAT_ID"
+    accesscontrol_session_cookie_env: str = "SABER_SESSION_COOKIE"
+    accesscontrol_max_requests: int = 60
+    accesscontrol_tamper_neighbors: int = 2
+    accesscontrol_timeout_sec: int = 20
+    accesscontrol_admin_paths: list = field(default_factory=lambda: [
+        "/admin", "/administrator", "/dashboard", "/manage", "/panel",
+        "/api/admin", "/api/v1/admin", "/api/admin/users"])
     llm_timeout_sec: int = 60
     llm_max_tokens: int = 2048
     exploit_specs: list = field(default_factory=list)
@@ -298,6 +315,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         mods[mod_name] = merged
     triage_mod = mods.get("triage") or {}
     notify_mod = mods.get("notify") or {}
+    accesscontrol_mod = mods.get("accesscontrol") or {}
     exploit_mod = mods.get("exploit") or {}
     nmap_mod = mods.get("nmap") or {}
     nikto_mod = mods.get("nikto") or {}
@@ -339,6 +357,11 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         notify_min_severity=str(notify_mod.get("min_severity", DEFAULT_CONFIG["modules"]["notify"]["min_severity"])),
         notify_bot_token_env=str(notify_mod.get("bot_token_env", DEFAULT_CONFIG["modules"]["notify"]["bot_token_env"])),
         notify_chat_id_env=str(notify_mod.get("chat_id_env", DEFAULT_CONFIG["modules"]["notify"]["chat_id_env"])),
+        accesscontrol_session_cookie_env=str(accesscontrol_mod.get("session_cookie_env", DEFAULT_CONFIG["modules"]["accesscontrol"]["session_cookie_env"])),
+        accesscontrol_max_requests=int(accesscontrol_mod.get("max_requests", DEFAULT_CONFIG["modules"]["accesscontrol"]["max_requests"])),
+        accesscontrol_tamper_neighbors=int(accesscontrol_mod.get("tamper_neighbors", DEFAULT_CONFIG["modules"]["accesscontrol"]["tamper_neighbors"])),
+        accesscontrol_timeout_sec=int(accesscontrol_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["accesscontrol"]["timeout_sec"])),
+        accesscontrol_admin_paths=list(accesscontrol_mod.get("admin_paths", DEFAULT_CONFIG["modules"]["accesscontrol"]["admin_paths"])),
         msfrpc_host=str(exploit_mod.get("msfrpc_host", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_host"])),
         msfrpc_port=int(exploit_mod.get("msfrpc_port", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_port"])),
         msfrpc_ssl=bool(exploit_mod.get("msfrpc_ssl", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_ssl"])),

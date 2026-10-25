@@ -65,6 +65,25 @@ modules:
     notify_bot_token_env: TELEGRAM_BOT_TOKEN
     notify_chat_id_env: TELEGRAM_CHAT_ID
 
+  # --- Access control / IDOR (bugbounty class) -----------------------------
+  # Session cookie: NAMA env var saja di sini, nilai di shell (jangan tulis
+  # nilai cookie di config/git). Target = URL penuh yang membawa referensi
+  # objek (/api/users/123, ?doc_id=456, UUID).
+  accesscontrol:
+    session_cookie_env: SABER_SESSION_COOKIE
+    max_requests: 60                 # anggaran total GET per target
+    tamper_neighbors: 2              # id+-1 .. id+-N yang dicoba
+    timeout_sec: 20
+    admin_paths:                     # rute admin yang diprobe (vertical)
+      - /admin
+      - /administrator
+      - /dashboard
+      - /manage
+      - /panel
+      - /api/admin
+      - /api/v1/admin
+      - /api/admin/users
+
   # --- Exploit (phase 3) -------------------------------------------------
   # Drives msfrpcd running in WSL2. WSL2 forwards 127.0.0.1 to Windows
   # automatically, so the default below needs no editing on the Windows side.

@@ -140,6 +140,7 @@ target, dan perintah laporan — evidence/secret tidak pernah masuk chat.
 | `wpa` | active | Crack offline handshake WPA/WPA2-PSK (PBKDF2/PRF/MIC, pcap 802.11 + hccapx) + export hc22000 | wordlist (config) |
 | `hashcrack` | active | Identifikasi + crack hash offline (md5/sha1/sha2/ntlm), ZIP, bridge hashcat GPU opsional | wordlist (config) |
 | `webverify` | active | PoC non-destruktif: SQLi (error/boolean/time), XSS refleksi, CMDi, LFI, open redirect | URL dgn placeholder `PAYLOAD` |
+| `accesscontrol` | active | Broken access control & IDOR: fetch resource tanpa session, tamper referensi objek (id±1/uuid swap), probe admin path dgn kontrol soft-404 | URL penuh + env `SABER_SESSION_COOKIE` |
 | `wireless` | passive | Survei WiFi read-only netsh (interface, jaringan sekitar, profil) | Windows (netsh) |
 | `capture` | active | Rekam pcap per target (tshark) + sha256 chain of custody | `tshark` + Npcap + admin |
 | `mimikatz` | exploit | Post-ex: ekstrak kredensial LSASS (direct atau via session MSF) | `mimikatz.exe` (manual) |
@@ -488,6 +489,52 @@ modules:
     webverify_sleep_sec: 5       # durasi sleep payload time-based
     webverify_time_threshold: 4.0
     webverify_max_requests: 0    # 0 = tanpa anggaran
+```
+
+### `accesscontrol`
+
+Active: broken access control / IDOR audit. The target MUST be a full URL
+carrying object references (`/api/users/1234`, `?doc_id=456`, a UUID). The
+session cookie is read from an env var (name configured via
+`accesscontrol_session_cookie_env`, default `SABER_SESSION_COOKIE`); its
+value never enters config, findings, or evidence.
+
+Three checks per target:
+
+- `unauthenticated_access`: the URL is fetched WITHOUT the session cookie.
+  Same data back (JSON or a document with real nodes) = critical — the
+  authentication gate is missing. 401/403 or a login page = `enforced`;
+  a refused probe = `failed` (audit `accesscontrol.probe_failed`).
+- `idor_tamper`: object references are swapped for neighbours id+-N
+  (`accesscontrol_tamper_neighbors`) or a random UUID, WITH the cookie. A 200
+  whose JSON key-set matches the baseline but whose content differs = a
+  horizontal IDOR (high). A non-200, a different shape, or identical content
+  = `no-idor`. Evidence stores the sorted JSON keys plus a content sha256-16
+  only — another user's data is never copied.
+- `vertical_probe`: `accesscontrol_admin_paths` are probed with and without
+  the cookie. A random path is fetched first as a soft-404 control: same
+  status and length within 40 bytes means a catch-all SPA, and the finding is
+  suppressed. Admin markers or a long body on a gated path = high.
+
+`accesscontrol_max_requests` (>0) stops every probe when the budget is spent
+(reported as `budget` in the check result, never an exception). `--dry-run`
+audits the plan without a single request (audit `accesscontrol.dry_run`).
+Targets without references skip the IDOR check (`no-references`); bare hosts
+are reported as `needs a full URL with object references` and never touched
+(audit `accesscontrol.no_url`).
+
+```bash
+python -m saber scan "https://app.t/api/users/1234" --modules accesscontrol --dry-run
+SABER_SESSION_COOKIE="sess=…" python -m saber scan "https://app.t/api/users/1234" --modules accesscontrol --yes
+```
+
+```yaml
+modules:
+  accesscontrol:
+    session_cookie_env: SABER_SESSION_COOKIE
+    max_requests: 60
+    tamper_neighbors: 2
+    timeout_sec: 20
 ```
 
 ### `wireless`

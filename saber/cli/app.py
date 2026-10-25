@@ -37,6 +37,7 @@ _MODULES = [
     "saber.plugins.hashcrack",
     "saber.plugins.webverify",
     "saber.plugins.wireless",
+    "saber.plugins.accesscontrol",
 ]
 
 

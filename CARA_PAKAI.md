@@ -83,6 +83,7 @@ Ganti `192.168.100.1` dengan target Tuan.
 | `hashcrack` | active | Identifikasi + crack hash offline (md5/sha1/sha2/ntlm), password ZIP, bridge hashcat GPU (opsional) | wordlist |
 | `webverify` | active | Verifikasi PoC non-destruktif: SQLi (error/boolean/time), XSS refleksi, CMDi, LFI, open redirect | URL dengan placeholder `PAYLOAD` |
 | `wireless` | passive | Survei WiFi read-only (netsh): interface, jaringan sekitar (OPEN/WEP ditandai), profil tersimpan | Windows |
+| `accesscontrol` | active | Audit broken access control & IDOR: akses resource tanpa session, tamper referensi objek (id±1/uuid), probe admin path (filter soft-404) | URL penuh dgn referensi objek + `SABER_SESSION_COOKIE` (env) |
 | `hydra` | exploit | Brute-force kredensial online (SSH, FTP, HTTP, dst.) | WSL2: `sudo apt install -y hydra` + jembatan `tools/hydra/hydra_wsl.py` |
 | `capture` | active | Rekam pcap (tshark) | Npcap + admin |
 | `mimikatz` | exploit | Ekstrak kredensial LSASS | `mimikatz.exe` (manual) + msfrpcd
@@ -283,6 +284,36 @@ marker; hanya payload dengan metakarakter HTML yang count), CMDi (marker
 refleksi mentah eksplisit ditolak), LFI (marka `/etc/passwd`/`win.ini` +
 jalur `php://filter` base64), dan open redirect (header Location dengan
 `follow_redirects=False`). `webverify_max_requests` membatasi anggaran permintaan.
+
+### accesscontrol — broken access control & IDOR
+
+```powershell
+$env:SABER_SESSION_COOKIE = "sess=abc123..."   # nilai hanya di shell, bukan di config
+.venv\Scripts\python.exe -m saber scan "https://app.target.test/api/users/1234/profile" --scope-file scope.yaml --modules accesscontrol --no-dry-run
+```
+
+Tiga pemeriksaan berurutan per target:
+
+1. **unauthenticated_access** — resource difetch TANPA cookie session. Bila
+   data identik kembali (JSON/HTML node nyata) = **critical**: gerbang
+   otentikasi hilang. 401/403/halaman login = `enforced` (baik).
+2. **idor_tamper** — referensi objek di URL (path `/1234`, query `?doc_id=456`,
+   UUID) ditukar dengan id±1..±N atau UUID acak, MEMBAWA cookie session.
+   Respons 200 + key-set JSON identik + konten berbeda = eskalasi horizontal
+   (**high**). 403/404/bentuk JSON berbeda = `no-idor`. Evidence hanya
+   menyimpan key JSON terurut + sha256-16 konten — data pengguna lain tidak
+   pernah disalin.
+3. **vertical_probe** — `accesscontrol_admin_paths` diprobe dengan dan tanpa
+   cookie; path acak difetch lebih dulu sebagai kontrol soft-404 (status sama
+   + panjang within 40 byte = catch-all SPA, finding ditolak). Body bercirikan
+   admin atau panjang signifikan di path terlindungi = **high**.
+
+Cookie session hanya lewat env var (`SABER_SESSION_COOKIE`; nama variabelnya
+bisa diganti di config). Anggaran permintaan diatur
+`accesscontrol_max_requests`; saat habis semua probe berhenti dan dicatat
+sebagai `budget`, bukan error. Target tanpa referensi objek melewatkan cek
+IDOR (`no-references`); host tanpa path dilaporkan `needs a full URL with
+object references` dan tidak disentuh.
 
 ### wireless — survei WiFi read-only (netsh)
 
