@@ -13,6 +13,7 @@ reports/
 saber.yaml
 scope_*.yaml
 reports_*/
+engagements/
 *.db
 *.db-journal
 # tools/ is a staging area for fetched binaries (hundreds of MB, defender-
