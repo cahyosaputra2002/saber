@@ -41,24 +41,24 @@ Semua command di bawah ditulis lengkap dengan `.venv\Scripts\python.exe -m saber
 .venv\Scripts\python.exe -m saber check 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml
 
 # 4. Lihat apa yang akan dilakukan (TANPA traffic)
-.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules recon --dry-run
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --db ..\saber-engagements\default\saber.db --modules recon --dry-run
 
 # 5. Recon — paling aman (passive)
-.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules recon --no-dry-run
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --db ..\saber-engagements\default\saber.db --modules recon --no-dry-run
 
 # 6. Vulnscan — cari celah (active, butuh nuclei)
-.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules vulnscan --no-dry-run
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --db ..\saber-engagements\default\saber.db --modules vulnscan --no-dry-run
 
 # 7. Ranking findings (passive, pakai LLM kalau ada)
-.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules triage
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --db ..\saber-engagements\default\saber.db --modules vulnscan,triage
 
 # 8. Laporan
-.venv\Scripts\python.exe -m saber report --scope-file ..\saber-engagements\default\scope.yaml --outdir ..\saber-engagements\default\reports
+.venv\Scripts\python.exe -m saber report --scope-file ..\saber-engagements\default\scope.yaml --db ..\saber-engagements\default\saber.db --outdir ..\saber-engagements\default\reports
 
 # 8b. Laporan klien format FlowAudit (verdict, backlog P0/P1/P2, rerun diff):
-.venv\Scripts\python.exe -m saber report --outdir ..\saber-engagements\default\reports --style flowaudit
+.venv\Scripts\python.exe -m saber report --db ..\saber-engagements\default\saber.db --outdir ..\saber-engagements\default\reports --style flowaudit
 # Bukti penutupan setelah klien fix — bandingkan dengan run sebelumnya:
-.venv\Scripts\python.exe -m saber report --outdir ..\saber-engagements\default\reports_v2 --style flowaudit --prev ..\saber-engagements\default\reports\report.json
+.venv\Scripts\python.exe -m saber report --db ..\saber-engagements\default\saber.db --outdir ..\saber-engagements\default\reports_v2 --style flowaudit --prev ..\saber-engagements\default\reports\report.json
 ```
 
 Ganti `192.168.100.1` dengan target Tuan.
@@ -141,7 +141,7 @@ digolongkan `low` severity.
 ### recon — discovery
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules recon --no-dry-run
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --db ..\saber-engagements\default\saber.db --modules recon --no-dry-run
 ```
 Hasil: port terbuka + service banner + subdomain (kalau domain).
 Contoh: `ports=[22, 445] services={22: 'ssh (OpenSSH)', 445: 'smb'}`.

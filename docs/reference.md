@@ -68,13 +68,13 @@ config aktif. Jawab `n` untuk skip modul itu tanpa menghentikan scan.
 ### `report` — hasilkan laporan engagement
 
 ```bash
-python -m saber report --scope-file ../saber-engagements/myclient/scope.yaml --outdir ../saber-engagements/myclient/reports
+python -m saber report --scope-file ../saber-engagements/myclient/scope.yaml --db ../saber-engagements/myclient/saber.db --outdir ../saber-engagements/myclient/reports
 ```
 
 Tulis `reports/report.md` (summary → triage ranking → raw findings) dan
 `reports/report.json` (struktur sama, machine-readable). Setiap finding membawa
 sha256 evidence hash untuk chain of custody. **Exit 2** kalau `saber.db` tidak
-ada — jalankan `scan` dulu.
+ada — jalankan `scan` (dengan `--db`) dulu.
 
 ### `report --style flowaudit` — laporan klien (format audit)
 
@@ -82,7 +82,7 @@ ada — jalankan `scan` dulu.
 .venv\Scripts\python.exe -m saber report --outdir ../saber-engagements/myclient/reports --style flowaudit
 # Bukti penutupan: bandingkan dengan run sebelumnya:
 .venv\Scripts\python.exe -m saber report --outdir ../saber-engagements/myclient/reports_v2 --style flowaudit \
-    --prev ../saber-engagements/myclient\reports\report.json
+    --prev ../saber-engagements/myclient/reports/report.json
 ```
 
 Tulis `reports/report_flowaudit.md` dengan format audit yang klien bayar:
