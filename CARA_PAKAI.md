@@ -13,6 +13,8 @@ cd C:\Users\cayos\Documents\project\saber
 
 Harus keluar `Python 3.14.3`. Kalau error, folder salah.
 
+**Data engagement terpisah dari kode.** Scope, config, database, dan laporan ada di `C:\Users\cayos\Documents\project\saber-engagements\<nama-engagement>\` (bukan di folder `saber` lagi). Semua command jalan dari folder repo `saber`, dengan path ke folder engagement disebut eksplisit. Engagement sekarang: `default`, `jobjepang`, `tukang`, `bali`. Engagement baru = bikin folder baru di `saber-engagements\`, lalu arahkan `--scope-file` / `--db` / `--outdir` ke sana.
+
 Semua command di bawah ditulis lengkap dengan `.venv\Scripts\python.exe -m saber`.
 
 ## 5 Command
@@ -22,7 +24,7 @@ Semua command di bawah ditulis lengkap dengan `.venv\Scripts\python.exe -m saber
 | `init` | Bikin `scope.yaml` (daftar target sah) | Tidak
 | `check <target>` | Cek apakah target boleh diserang | Tidak
 | `guardrail-report` | Lihat pengaturan pengaman | Tidak
-| `scan <target>` | Jalankan modul (recon, vulnscan, triage, exploit + 10 modul tool, lihat bawah) | **Ya** |
+| `scan <target>` | Jalankan modul (recon, vulnscan, triage, exploit + 21 modul tool, lihat bawah) | **Ya** |
 | `report` | Bikin laporan Markdown + JSON | Tidak |
 | `report --style flowaudit` | Laporan klien format audit (verdict, backlog P0/P1/P2, rerun diff, health score) | Tidak |
 | `notify` (config) | Ping Telegram untuk finding critical (opt-in, token dari env) | Ya (env) |
@@ -31,37 +33,37 @@ Semua command di bawah ditulis lengkap dengan `.venv\Scripts\python.exe -m saber
 
 ```powershell
 # 1. Bikin scope (sekali per engagement)
-.venv\Scripts\python.exe -m saber init --scope-file scope.yaml
+.venv\Scripts\python.exe -m saber init --scope-file ..\saber-engagements\<nama-baru>\scope.yaml
 
-# 2. Edit scope.yaml — isi allow dengan target milik sendiri
+# 2. Edit scope.yaml di folder engagement — isi allow dengan target milik sendiri
 
 # 3. Verifikasi target (TANPA traffic)
-.venv\Scripts\python.exe -m saber check 192.168.100.1 --scope-file scope.yaml
+.venv\Scripts\python.exe -m saber check 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml
 
 # 4. Lihat apa yang akan dilakukan (TANPA traffic)
-.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file scope.yaml --modules recon --dry-run
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules recon --dry-run
 
 # 5. Recon — paling aman (passive)
-.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file scope.yaml --modules recon --no-dry-run
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules recon --no-dry-run
 
 # 6. Vulnscan — cari celah (active, butuh nuclei)
-.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file scope.yaml --modules vulnscan --no-dry-run
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules vulnscan --no-dry-run
 
 # 7. Ranking findings (passive, pakai LLM kalau ada)
-.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file scope.yaml --modules triage
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules triage
 
 # 8. Laporan
-.venv\Scripts\python.exe -m saber report --scope-file scope.yaml --outdir reports
+.venv\Scripts\python.exe -m saber report --scope-file ..\saber-engagements\default\scope.yaml --outdir ..\saber-engagements\default\reports
 
 # 8b. Laporan klien format FlowAudit (verdict, backlog P0/P1/P2, rerun diff):
-.venv\Scripts\python.exe -m saber report --outdir reports --style flowaudit
+.venv\Scripts\python.exe -m saber report --outdir ..\saber-engagements\default\reports --style flowaudit
 # Bukti penutupan setelah klien fix — bandingkan dengan run sebelumnya:
-.venv\Scripts\python.exe -m saber report --outdir reports_v2 --style flowaudit --prev reports\report.json
+.venv\Scripts\python.exe -m saber report --outdir ..\saber-engagements\default\reports_v2 --style flowaudit --prev ..\saber-engagements\default\reports\report.json
 ```
 
 Ganti `192.168.100.1` dengan target Tuan.
 
-## 14 Modul
+## 25 Modul
 
 | Modul | Risk | Kegunaan | Butuh
 |---|---|---|---|
@@ -88,8 +90,12 @@ Ganti `192.168.100.1` dengan target Tuan.
 | `capture` | active | Rekam pcap (tshark) | Npcap + admin |
 | `mimikatz` | exploit | Ekstrak kredensial LSASS | `mimikatz.exe` (manual) + msfrpcd
 | `burp` | active | Burp Pro REST API scan | Burp Pro + `SABER_BURP_API_KEY`
+| `routeros` | active | Audit read-only konfigurasi MikroTik: login + `/print` saja via RouterOS API (TCP 8728 / TLS 8729), port dari tool Sara; password tidak pernah ditulis ke evidence | creds di `saber.yaml` (`routeros_username`/`routeros_password`)
+| `rdns` | passive | Enrichment rDNS: hostname per IP/CIDR via ip.thc.org (throttled) | -
 
 Gabungkan dengan koma: `--modules recon,vulnscan,triage`.
+
+**Catatan:** contoh `scan` di bawah menyingkat `--db` — tanpa opsi itu, `scan` menulis `saber.db` di folder tempat kamu menjalankannya. Tambah `--db ..\saber-engagements\<nama-engagement>\saber.db` supaya data tersimpan di folder engagement (lihat Urutan pakai untuk bentuk lengkap).
 
 Unduh binary semua tool sekaligus (sekali saja):
 
@@ -135,7 +141,7 @@ digolongkan `low` severity.
 ### recon — discovery
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file scope.yaml --modules recon --no-dry-run
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules recon --no-dry-run
 ```
 Hasil: port terbuka + service banner + subdomain (kalau domain).
 Contoh: `ports=[22, 445] services={22: 'ssh (OpenSSH)', 445: 'smb'}`.
@@ -143,7 +149,7 @@ Contoh: `ports=[22, 445] services={22: 'ssh (OpenSSH)', 445: 'smb'}`.
 ### nmap — port scan presisi
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan http://192.168.100.1:8080 --scope-file scope.yaml --modules nmap --no-dry-run
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1:8080 --scope-file ..\saber-engagements\default\scope.yaml --modules nmap --no-dry-run
 ```
 Target boleh URL atau `host:port`; port diambil dari URL kalau ada.
 Contoh: `1 open port(s) on 192.168.100.1`.
@@ -151,7 +157,7 @@ Contoh: `1 open port(s) on 192.168.100.1`.
 ### vulnscan — cari celah
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan http://192.168.100.1 --scope-file scope.yaml --modules vulnscan --no-dry-run
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules vulnscan --no-dry-run
 ```
 Hasil: missing security headers, tech detection, CVE (kalau ada).
 Scan penuh 10-20 menit (11rb+ template).
@@ -159,7 +165,7 @@ Scan penuh 10-20 menit (11rb+ template).
 ### nikto — web server audit
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan http://192.168.100.1:8080 --scope-file scope.yaml --modules nikto --no-dry-run
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1:8080 --scope-file ..\saber-engagements\default\scope.yaml --modules nikto --no-dry-run
 ```
 Hasil: missing security headers, software outdated (Server banner), misconfig.
 Jalan dari `tools/nikto/program` (butuh `nikto.conf` — auto-dibuat dari default).
@@ -167,14 +173,14 @@ Jalan dari `tools/nikto/program` (butuh `nikto.conf` — auto-dibuat dari defaul
 ### gobuster — brute-force direktori
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan http://192.168.100.1 --scope-file scope.yaml --config-file saber.yaml --modules gobuster --no-dry-run
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --config-file ..\saber-engagements\default\saber.yaml --modules gobuster --no-dry-run
 ```
 Hasil: path yang ada beserta status code. Path sensitif yang 200 = `low`.
 
 ### webexplore — crawl aplikasi
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan http://192.168.100.1:8080 --scope-file scope.yaml --modules webexplore --no-dry-run
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1:8080 --scope-file ..\saber-engagements\default\scope.yaml --modules webexplore --no-dry-run
 ```
 Hasil: endpoint inventory, form + parameter (nama field), komentar HTML
 (bocor `api_key=...`), fingerprint teknologi (`Server:` header).
@@ -182,7 +188,7 @@ Hasil: endpoint inventory, form + parameter (nama field), komentar HTML
 ### xray — webscan PoC
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan http://192.168.100.1 --scope-file scope.yaml --modules xray --no-dry-run
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules xray --no-dry-run
 ```
 819 PoC: XSS, SQLi, SSRF, XXE, path traversal, CRLF, upload, cmd injection.
 Config auto-di-generate di `tools/xray/` pada run pertama.
@@ -190,7 +196,7 @@ Config auto-di-generate di `tools/xray/` pada run pertama.
 ### sqlmap — SQL injection
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan "http://192.168.100.1/page?id=1" --scope-file scope.yaml --modules sqlmap --no-dry-run
+.venv\Scripts\python.exe -m saber scan "http://192.168.100.1/page?id=1" --scope-file ..\saber-engagements\default\scope.yaml --modules sqlmap --no-dry-run
 ```
 Hasil: `injectable: true/false` + DBMS + dump kalau injektable.
 Berikan URL + parameter (`?id=1`) biar sqlmap tahu apa yang di-test.
@@ -202,7 +208,7 @@ beralih ke POST dan menguji parameter body.
 ### wpauth — audit permukaan otentikasi WordPress
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan "http://target.test" --scope-file scope.yaml --modules wpauth --no-dry-run
+.venv\Scripts\python.exe -m saber scan "http://target.test" --scope-file ..\saber-engagements\default\scope.yaml --modules wpauth --no-dry-run
 ```
 
 Port modul `wpauth` dari tooltest ke kontrak saber. Empat permukaan diperiksa,
@@ -221,7 +227,7 @@ remediasi yang relevan di hasil modul.
 ### wpa — crack offline handshake WPA/WPA2
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan "C:\captures\handshake.cap" --scope-file scope.yaml --modules wpa --no-dry-run
+.venv\Scripts\python.exe -m saber scan "C:\captures\handshake.cap" --scope-file ..\saber-engagements\default\scope.yaml --modules wpa --no-dry-run
 ```
 
 Cracker offline murni Python (PBKDF2-HMAC-SHA1 → PRF-512 → MIC check,
@@ -244,7 +250,7 @@ finding `low` (residual risk untuk laporan). Hasil selalu menyertakan baris
 ### hashcrack — crack hash & password ZIP offline
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan "5f4dcc3b5aa765d61d8327deb882cf99" --scope-file scope.yaml --modules hashcrack --no-dry-run
+.venv\Scripts\python.exe -m saber scan "5f4dcc3b5aa765d61d8327deb882cf99" --scope-file ..\saber-engagements\default\scope.yaml --modules hashcrack --no-dry-run
 .venv\Scripts\python.exe -m saber scan "C:\loot\hashes.txt" --modules hashcrack --no-dry-run
 .venv\Scripts\python.exe -m saber scan "C:\loot\arsip.zip" --modules hashcrack --no-dry-run
 ```
@@ -266,7 +272,7 @@ ditemukan hanya disimpan sebagai sha256-16.
 ### webverify — PoC non-destruktif (SQLi/XSS/CMDi/LFI/redirect)
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan "http://target.test/search?q=PAYLOAD" --scope-file scope.yaml --modules webverify --no-dry-run
+.venv\Scripts\python.exe -m saber scan "http://target.test/search?q=PAYLOAD" --scope-file ..\saber-engagements\default\scope.yaml --modules webverify --no-dry-run
 ```
 
 Beda dengan vulnscan/xray yang menebalk ribuan signature: webverify
@@ -289,7 +295,7 @@ jalur `php://filter` base64), dan open redirect (header Location dengan
 
 ```powershell
 $env:SABER_SESSION_COOKIE = "sess=abc123..."   # nilai hanya di shell, bukan di config
-.venv\Scripts\python.exe -m saber scan "https://app.target.test/api/users/1234/profile" --scope-file scope.yaml --modules accesscontrol --no-dry-run
+.venv\Scripts\python.exe -m saber scan "https://app.target.test/api/users/1234/profile" --scope-file ..\saber-engagements\default\scope.yaml --modules accesscontrol --no-dry-run
 ```
 
 Tiga pemeriksaan berurutan per target:
@@ -318,7 +324,7 @@ object references` dan tidak disentuh.
 ### wireless — survei WiFi read-only (netsh)
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan local --scope-file scope.yaml --modules wireless --no-dry-run
+.venv\Scripts\python.exe -m saber scan local --scope-file ..\saber-engagements\default\scope.yaml --modules wireless --no-dry-run
 ```
 
 Hanya Windows (netsh), dan hanya perintah read-only: interface aktif,
@@ -336,7 +342,7 @@ mati/tidak ada, hasil kosong dengan audit — bukan error.
 ### php2shell — RCE PHP (CVE-2026-109619)
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan "http://192.168.100.1/index.php" --scope-file scope.yaml --modules php2shell --no-dry-run
+.venv\Scripts\python.exe -m saber scan "http://192.168.100.1/index.php" --scope-file ..\saber-engagements\default\scope.yaml --modules php2shell --no-dry-run
 ```
 
 Rantai RCE tanpa otentikasi untuk PHP `session.upload_progress`
@@ -361,7 +367,7 @@ tool tetap jalan (turun ke urllib) tapi kehilangan sidik jari TLS JA3.
 ### hydra — brute-force kredensial
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan "hydra://ssh:22@192.168.100.1" --scope-file scope.yaml --modules hydra --no-dry-run
+.venv\Scripts\python.exe -m saber scan "hydra://ssh:22@192.168.100.1" --scope-file ..\saber-engagements\default\scope.yaml --modules hydra --no-dry-run
 ```
 
 Dua tahap: `-e nsr` (password kosong/sama-login/login-terbalik), baru wordlist
@@ -376,7 +382,7 @@ config diterjemahkan otomatis ke `/mnt/c/...`.
 ### ghrecon — OSINT GitHub
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan github.com/octocat --scope-file scope.yaml --modules ghrecon --no-dry-run
+.venv\Scripts\python.exe -m saber scan github.com/octocat --scope-file ..\saber-engagements\default\scope.yaml --modules ghrecon --no-dry-run
 ```
 **Targetnya `github.com/<owner>`, bukan hostname biasa.** Scope gate tetap
 cek `github.com` resolve ke IP GitHub — masukkan `github.com` ke `allow`.
@@ -387,7 +393,7 @@ Hasil: daftar repo publik + metadata org. Code search cari secret
 ### capture — rekam traffic
 
 ```powershell
-.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file scope.yaml --modules capture --no-dry-run
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules capture --no-dry-run
 ```
 Hasil: file `.pcap` di `captures/`. Butuh Npcap + terminal admin.
 Kalau Npcap belum ada: `no packets captured` (audit entry, bukan crash).
@@ -399,7 +405,7 @@ Kalau Npcap belum ada: `no packets captured` (audit entry, bukan crash).
 msfrpcd -P msf -a 0.0.0.0 -p 55552
 
 # Di saber:
-.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file scope.yaml --modules exploit --no-dry-run
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules exploit --no-dry-run
 ```
 `mimikatz` juga lewat msfrpcd (mode `msf` default). Tanpa daemon:
 `cannot reach msfrpcd` — audit entry, bukan crash.
@@ -408,7 +414,7 @@ msfrpcd -P msf -a 0.0.0.0 -p 55552
 
 ```powershell
 $env:SABER_BURP_API_KEY = "key-dari-burp"
-.venv\Scripts\python.exe -m saber scan http://192.168.100.1 --scope-file scope.yaml --modules burp --no-dry-run
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1 --scope-file ..\saber-engagements\default\scope.yaml --modules burp --no-dry-run
 ```
 Burp Pro harus running dengan REST API (`http://127.0.0.1:1337`).
 Tanpa Burp: `burp REST API unreachable` — audit entry, bukan crash.
@@ -532,7 +538,7 @@ nuclei memuat **11.000+ template** dan menjalankannya satu per satu. Default-nya
 | `[REFUSED]` | Target di luar scope | Tambah ke `allow` di `scope.yaml`
 | `no targets in scope` | Semua target ditolak | Cek `check` dulu
 | vulnscan `0 finding(s)` | Target tidak bisa dijangkau / scheme salah | Sejak perbaikan 2026-10-11, scheme dideteksi otomatis (lihat audit log `scheme.probe`)
-| `exit code 2` di `report` | `saber.db` belum ada | Jalankan `scan` dulu
+| `exit code 2` di `report` | `saber.db` belum ada | Jalankan `scan --db ..\saber-engagements\<nama>\saber.db` dulu
 | Test gagal `PermissionError` | tmpdir Windows diproteksi | `--basetemp=.pytest_tmp`
 
 ## Cek kesehatan tool
@@ -541,4 +547,4 @@ nuclei memuat **11.000+ template** dan menjalankannya satu per satu. Default-nya
 .venv\Scripts\python.exe -m pytest tests/ -q --basetemp=.pytest_tmp
 ```
 
-Harus 353 passed. Kalau ada yang gagal, **jangan pakai Saber** — baca `tests/` dulu.
+Harus 760 passed. Kalau ada yang gagal, **jangan pakai Saber** — baca `tests/` dulu.

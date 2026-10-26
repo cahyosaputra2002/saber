@@ -12,10 +12,12 @@ by this tool.** Saber logs actions, but logging is not consent.
 Phases 0–5 (foundation, recon, vuln scan, exploitation, LLM triage, reporting)
 — complete and verified end-to-end (exploit tested live against a real
 msfrpcd in WSL2). Triage and reporting are pure-Python and need no daemon.
-Phase 5 adds eleven external tool integrations — nmap, nikto, gobuster,
-webexplore, xray, ghrecon, sqlmap, php2shell, capture (tshark), mimikatz, and
-burp (Burp Suite Pro REST API) — each wrapped as a scope-gated plugin with the
-same `risk_level` contract and hermetic tests.
+Phase 5 adds twenty-one tool integrations and audit modules — nmap, nikto,
+gobuster, webexplore, xray, ghrecon, sqlmap, php2shell, capture (tshark),
+mimikatz, and burp (Burp Suite Pro REST API), plus pure-Python modules rdns,
+routeros, wpauth, wpa, hashcrack, webverify, wireless, accesscontrol, and a
+WSL2 bridge for hydra — each wrapped as a scope-gated plugin with the same
+`risk_level` contract and hermetic tests.
 
 | `saber/plugins/exploit.py` | Metasploit orchestration via msfrpcd — launch modules, collect sessions, run post-ex commands |
 | `saber/core/msf.py` | Injectable Metasploit RPC client (pymetasploit3), fail-fast on daemon down |
@@ -50,26 +52,28 @@ trusted range will pass the gate.
 
 ## Usage
 
+Engagement data (scope files, `saber.yaml`, `saber.db`, reports) lives outside this repo in a sibling `saber-engagements/<name>/` directory — see `CARA_PAKAI.md`. The examples below run from the repo root and point at `../saber-engagements/<name>/`.
+
 ```bash
-# 1. Create an engagement scope
-python -m saber init --scope-file scope.yaml
+# 1. Create an engagement (data lives outside the repo — a sibling folder)
+python -m saber init --scope-file ../saber-engagements/myclient/scope.yaml
 
 # 2. Verify a target (no traffic sent)
-python -m saber check 10.10.14.1 --scope-file scope.yaml
+python -m saber check 10.10.14.1 --scope-file ../saber-engagements/myclient/scope.yaml
 
 # 3. Review guardrail state
 python -m saber guardrail-report
 
 # 4. Recon + vuln scan (phases 0-2)
-python -m saber scan 10.10.14.1 --scope-file scope.yaml
-python -m saber scan 10.10.14.1 --scope-file scope.yaml --modules recon,vulnscan --dry-run
+python -m saber scan 10.10.14.1 --scope-file ../saber-engagements/myclient/scope.yaml --db ../saber-engagements/myclient/saber.db
+python -m saber scan 10.10.14.1 --scope-file ../saber-engagements/myclient/scope.yaml --db ../saber-engagements/myclient/saber.db --modules recon,vulnscan --dry-run
 
 # 5. Triage findings via LLM, then generate the report
-python -m saber scan 10.10.14.1 --scope-file scope.yaml --modules vulnscan,triage
-python -m saber report --scope-file scope.yaml --outdir reports
+python -m saber scan 10.10.14.1 --scope-file ../saber-engagements/myclient/scope.yaml --db ../saber-engagements/myclient/saber.db --modules vulnscan,triage
+python -m saber report --scope-file ../saber-engagements/myclient/scope.yaml --db ../saber-engagements/myclient/saber.db --outdir ../saber-engagements/myclient/reports
 
 # 6. Exploit (needs msfrpcd in WSL2 — see the Metasploit section below)
-python -m saber scan 10.10.14.1 --scope-file scope.yaml --config-file saber.yaml --modules exploit
+python -m saber scan 10.10.14.1 --scope-file ../saber-engagements/myclient/scope.yaml --db ../saber-engagements/myclient/saber.db --config-file ../saber-engagements/myclient/saber.yaml --modules exploit
 ```
 
 Full reference — every command, every option, every module's risk level and
@@ -85,7 +89,7 @@ rationale per finding. It is passive — no target traffic. It runs in the norma
 module list:
 
 ```bash
-python -m saber scan 10.10.14.1 --scope-file scope.yaml --modules vulnscan,triage
+python -m saber scan 10.10.14.1 --scope-file ../saber-engagements/myclient/scope.yaml --modules vulnscan,triage
 ```
 
 The endpoint defaults to the **local muskun API** (`http://127.0.0.1:8642/v1`,
@@ -124,7 +128,7 @@ run.
 ### Engagement report (phase 5)
 
 ```bash
-python -m saber report --scope-file scope.yaml --outdir reports
+python -m saber report --scope-file ../saber-engagements/myclient/scope.yaml --outdir ../saber-engagements/myclient/reports
 ```
 
 Writes `reports/report.md` (human-readable: summary → triage ranking → raw
@@ -136,10 +140,10 @@ evidence database does not exist.
 ### FlowAudit report (client-facing)
 
 ```bash
-python -m saber report --outdir reports --style flowaudit
+python -m saber report --outdir ../saber-engagements/myclient/reports --style flowaudit
 # Bukti penutupan (bukti fix klien) — bandingkan dengan run sebelumnya:
-python -m saber report --outdir reports_v2 --style flowaudit \
-    --prev reports/report.json
+python -m saber report --outdir ../saber-engagements/myclient/reports_v2 --style flowaudit \
+    --prev ../saber-engagements/myclient/reports/report.json
 ```
 
 `--style flowaudit` renders `reports/report_flowaudit.md` — the client-facing
@@ -214,6 +218,8 @@ accidentally ships):
 | `capture` | tshark 4.4 | Wireshark portable build extracted into `tools/wireshark` (no install); needs Npcap + admin at runtime |
 | `mimikatz` | mimikatz | **manual** — Defender quarantines the archive on download. Fetch it yourself and set `modules.mimikatz.binary` |
 | `burp` | Burp Pro | not downloaded — start Burp with its REST API listener and set `SABER_BURP_API_KEY` |
+| `routeros` | none | read-only MikroTik RouterOS config audit — speaks the RouterOS API itself (TCP 8728 / TLS 8729), `/login` + `/print` sentences only, no write path; ports the Sara checks |
+| `rdns` | none | passive rDNS enrichment — hostname lookup per IP/CIDR via ip.thc.org (throttled to the service limit) |
 
 `gobuster` also needs a wordlist (`modules.gobuster.wordlist`) — none is
 bundled on purpose.

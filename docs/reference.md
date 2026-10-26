@@ -12,7 +12,7 @@ Semua command adalah `python -m saber <command>`. Setiap command menerima
 ### `init` — tulis template scope
 
 ```bash
-python -m saber init --scope-file scope.yaml
+python -m saber init --scope-file ../saber-engagements/myclient/scope.yaml
 ```
 
 Menulis template scope dengan contoh komentar. Tidak mengirim apa pun. Aman
@@ -25,7 +25,7 @@ config. `allow` menerima hostname, IP tunggal, atau CIDR; `deny` menang.
 ### `check` — evaluasi scope tanpa traffic
 
 ```bash
-python -m saber check 10.10.14.1 --scope-file scope.yaml
+python -m saber check 10.10.14.1 --scope-file ../saber-engagements/myclient/scope.yaml
 ```
 
 Resolve target, bandingkan dengan scope, cetak `[ALLOWED]`/`[REFUSED]` plus
@@ -44,20 +44,21 @@ untuk audit cepat tanpa menjalankan scan.
 ### `scan` — jalankan modul (scope-gated)
 
 ```bash
-python -m saber scan 10.10.14.1 --scope-file scope.yaml [opsi]
+python -m saber scan 10.10.14.1 --scope-file ../saber-engagements/myclient/scope.yaml [opsi]
 ```
 
 | Opsi | Default | Kegunaan |
 |---|---|---|
 | `--scope-file` | `scope.yaml` | File scope |
 | `--config-file` | `saber.yaml` | Config (lihat `config/saber.yaml.example`); tidak ada file = pakai default |
+| `--db` | `saber.db` | Lokasi evidence database (findings + audit log) |
 | `--modules` | `recon` | Daftar modul dipisah koma |
 | `--dry-run` / `--no-dry-run` | `no-dry-run` | Catat intent tanpa kirim traffic |
 | `--yes` / `--no-yes` | `no-yes` | Auto-confirm setiap exploit (guardrail SOFT) |
 
 Setiap modul punya `risk_level`: `passive` (recon, triage, ghrecon, rdns), `active`
 (vulnscan, nmap, nikto, gobuster, webexplore, xray, capture, burp, routeros), `exploit`
-(exploit, sqlmap, hydra, mimikatz). Hasil direkam ke `saber.db` (audit log append-only
+(exploit, sqlmap, hydra, mimikatz). Hasil direkam ke evidence database (`--db`, default `saber.db` di CWD — audit log append-only
 + sha256 hash).
 
 Modul `exploit` meminta konfirmasi interaktif sebelum jalan ("Run X against N
@@ -67,7 +68,7 @@ config aktif. Jawab `n` untuk skip modul itu tanpa menghentikan scan.
 ### `report` — hasilkan laporan engagement
 
 ```bash
-python -m saber report --scope-file scope.yaml --outdir reports
+python -m saber report --scope-file ../saber-engagements/myclient/scope.yaml --outdir ../saber-engagements/myclient/reports
 ```
 
 Tulis `reports/report.md` (summary → triage ranking → raw findings) dan
@@ -78,10 +79,10 @@ ada — jalankan `scan` dulu.
 ### `report --style flowaudit` — laporan klien (format audit)
 
 ```bash
-.venv\Scripts\python.exe -m saber report --outdir reports --style flowaudit
+.venv\Scripts\python.exe -m saber report --outdir ../saber-engagements/myclient/reports --style flowaudit
 # Bukti penutupan: bandingkan dengan run sebelumnya:
-.venv\Scripts\python.exe -m saber report --outdir reports_v2 --style flowaudit \
-    --prev reports\report.json
+.venv\Scripts\python.exe -m saber report --outdir ../saber-engagements/myclient/reports_v2 --style flowaudit \
+    --prev ../saber-engagements/myclient\reports\report.json
 ```
 
 Tulis `reports/report_flowaudit.md` dengan format audit yang klien bayar:
@@ -703,11 +704,11 @@ menerima connect, else fallback https. Tercatat di audit log sebagai
 ## Urutan pemakaian yang disarankan
 
 ```bash
-python -m saber init --scope-file scope.yaml     # 1. tulis scope
+python -m saber init --scope-file ../saber-engagements/myclient/scope.yaml     # 1. tulis scope
 python -m saber check 10.10.14.1                 # 2. verifikasi scope (no traffic)
 python -m saber scan 10.10.14.1 --dry-run        # 3. lihat apa yang akan dilakukan
 python -m saber scan 10.10.14.1 --modules recon  # 4. passive dulu
 python -m saber scan 10.10.14.1 --modules vulnscan  # 5. cari vulnerability
 python -m saber scan 10.10.14.1 --modules vulnscan,triage  # 6. ranking
-python -m saber report --outdir reports          # 7. laporan
+python -m saber report --outdir ../saber-engagements/myclient/reports          # 7. laporan
 ```
