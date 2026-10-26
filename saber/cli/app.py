@@ -117,6 +117,7 @@ def scan(
     targets: list[str] = typer.Argument(..., help="Targets to test"),
     scope_file: Path = typer.Option(Path("scope.yaml"), help="Engagement scope file"),
     config_file: Path = typer.Option(Path("saber.yaml"), help="Config file (optional)"),
+    db: Path = typer.Option(Path("saber.db"), help="Evidence database — findings + audit log"),
     modules: str = typer.Option("recon", help="Comma-separated module names to run"),
     dry_run: bool = typer.Option(False, help="Report actions without sending traffic"),
     yes: bool = typer.Option(False, help="Auto-confirm every exploit this session (SOFT guardrail)"),
@@ -125,7 +126,7 @@ def scan(
     _load_modules()
     gate = ScopeGate(Scope.from_file(scope_file))
     cfg = load_config(config_file) if config_file.exists() else load_config()
-    store = EvidenceStore(Path("saber.db"), enabled=cfg.audit_enabled)
+    store = EvidenceStore(db, enabled=cfg.audit_enabled)
     ctx = ModuleContext(scope=gate, evidence=store, config=cfg,
                         dry_run=dry_run, yes_mode=yes or cfg.yes_mode)
 
