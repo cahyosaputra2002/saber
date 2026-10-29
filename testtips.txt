@@ -1,0 +1,94 @@
+SABER — CARA PAKAI TOOLS
+=======================
+Folder: C:\Users\cayos\Documents\project\saber\tools
+Perintah utama (semua tool dibungkus Saber, tidak perlu panggil binary langsung):
+
+    cd C:\Users\cayos\Documents\project\saber
+    .venv\Scripts\python.exe -m saber scan <TARGET> --scope-file scope.yaml --modules <MODUL> --no-dry-run
+
+
+TOOL DI tools/ -> MODUL SABER
+=============================
+nmap\nmap.exe                    -> nmap      Dipecah jadi host + port (URL ditolak nmap).
+nikto\program\nikto.pl           -> nikto     Butuh URL. Bare host -> scheme di-probe otomatis.
+gobuster\gobuster.exe            -> gobuster  Butuh URL. Bare host -> scheme di-probe. Wordlist wajib.
+xray\xray_windows_amd64.exe      -> xray      Butuh URL. Bare host -> scheme di-probe.
+sqlmap\sqlmap.py                 -> sqlmap    Butuh URL + parameter (?id=1).
+nuclei.exe                       -> vulnscan  URL atau domain.
+wireshark\ (tshark)              -> capture   Rekam pcap di interface jaringan (butuh Npcap + admin).
+fetch_tools.py                   -> -         Pengunduh binary, bukan scanner.
+
+
+INPUT YANG DITERIMA (BUKAN HANYA URL)
+=====================================
+IP                  192.168.100.1          Mesin tunggal
+IP + port           192.168.100.1:8080     Port ikut diteruskan ke tool
+URL                 http://192.168.100.1   Scheme eksplisit, dipakai apa adanya
+URL + path          https://saya.com/admin Halaman spesifik (wajib untuk sqlmap)
+Domain              saya.com               Resolve lewat DNS
+Subdomain           mail.saya.com
+IPv6                [2001:db8::1]         Wajib kurung siku
+CIDR                192.168.100.0/24       Expand jadi 254 host, masing-masing lewat scope gate
+GitHub              github.com/octocat     Khusus modul ghrecon
+
+Scheme (http/https) TIDAK wajib:
+  - Bare host/IP -> nikto/gobuster/xray/sqlmap mem-probe port 80 dan 443 dulu,
+    lalu memilih scheme sendiri (tercatat di audit log sebagai scheme.probe).
+  - URL lengkap -> scheme dihormati apa adanya.
+
+Port:
+  - Tidak ada port -> default 80/443 sesuai scheme.
+  - Modul nmap pakai top-100 port (-F) kalau tidak ada port di target;
+    port spesifik lewat 192.168.100.1:8080.
+
+Yang TIDAK diterima: email, nomor telepon, nama komputer tanpa domain
+(DESKTOP-ABC -> pakai DESKTOP-ABC.local), alamat fisik. Harus alamat jaringan.
+
+
+CONTOH PER MODUL
+================
+# Port + service + subdomain (paling aman, passive)
+.venv\Scripts\python.exe -m saber scan 192.168.100.1 --scope-file scope.yaml --modules recon --no-dry-run
+
+# Port scan presisi ke port tertentu
+.venv\Scripts\python.exe -m saber scan 192.168.100.1:8080 --scope-file scope.yaml --modules nmap --no-dry-run
+
+# Audit web server (scheme otomatis)
+.venv\Scripts\python.exe -m saber scan http://192.168.100.1:8080 --scope-file scope.yaml --modules nikto --no-dry-run
+
+# Brute-force direktori (butuh saber.yaml: gobuster_wordlist)
+.venv\Scripts\python.exe -m saber scan http://saya.com --config-file saber.yaml --scope-file scope.yaml --modules gobuster --no-dry-run
+
+# SQLi - kasih parameter ?id=1
+.venv\Scripts\python.exe -m saber scan "http://saya.com/page?id=1" --scope-file scope.yaml --modules sqlmap --no-dry-run
+
+Config tiap tool ada di config/saber.yaml.example -> copy ke saber.yaml lalu edit.
+gobuster_wordlist WAJIB diisi; gobuster_modes bisa dir | dns | vhost.
+
+
+PAKAI BINARY LANGSUNG (TANPA SABER)
+===================================
+Tidak ada scope gate = tidak ada pengaman hukum. Contoh nuclei:
+
+    cd C:\Users\cayos\Documents\project\saber\tools
+    .\nuclei.exe -u http://192.168.100.1
+    .\nuclei.exe -u http://192.168.100.1 -u https://saya.com   (banyak target)
+    .\nuclei.exe -l targets.txt                                (dari file)
+    .\nuclei.exe -u http://192.168.100.1 -t http/cves/         (hanya template CVE)
+    .\nuclei.exe -u http://192.168.100.1 -o hasil.txt          (simpan hasil)
+    .\nuclei.exe -u http://192.168.100.1 -jle hasil.jsonl      (format JSONL)
+
+nuclei terlihat "stuck" itu NORMAL: 11rb+ template dimuat, scan penuh 10-20 menit.
+Pakai -stats atau -v untuk melihat progres.
+
+
+PERINGATAN HUKUM
+================
+Saber adalah alat ofensif. Hanya boleh dipakai untuk:
+  - Mesin milik sendiri
+  - Mesin dengan izin tertulis dari pemilik
+  - Program bug bounty resmi
+
+Scan server orang lain tanpa izin = PIDANA (UU ITE Pasal 30/33).
+Scope gate (hard, tidak bisa dimatikan) adalah satu-satunya pengaman:
+isi scope.yaml dengan benar. Selalu jalankan --dry-run dulu sebelum scan nyata.
