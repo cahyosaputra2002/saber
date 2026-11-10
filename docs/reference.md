@@ -260,6 +260,13 @@ Setiap path yang ketemu jadi finding (`info`); path sensitif (`admin`,
 200 jadi `low`. gobuster >= 3.8 mencetak path tanpa leading slash; plugin
 menormalisasi.
 
+gobuster 3.8.2 (urfave/cli v2) merubah flag dns `-d` jadi `--domain` (modul
+memakai `--domain`, valid di build lama maupun baru). Saat gobuster menolak
+flag ia mencetak "Incorrect Usage" + halaman help dan exit 1 — output itu
+dibuang menyeluruh oleh parser, dan rc != 0 dengan hasil kosong muncul
+sebagai `error` plus audit `gobuster.nonzero`, bukan 0 finding yang
+seolah-olah sukses.
+
 ```bash
 python -m saber scan http://10.10.14.1 --modules gobuster
 ```

@@ -4,6 +4,11 @@ Runs the external `gobuster` binary against in-scope targets, parses its
 quiet-mode output (one found path per line), and records one finding per
 discovered path. In dry_run mode gobuster is not invoked at all.
 
+A rejected flag makes gobuster >= 3.8 (urfave/cli v2) print "Incorrect Usage"
+plus its whole help page and exit 1; that dump is detected and never misread
+as findings, and a non-zero exit surfaces an error instead of a silent
+zero-finding "success".
+
 Gobuster will not run without a wordlist, and Saber does not ship one: if the
 configured wordlist is missing the run aborts with an actionable error rather
 than silently brute-forcing with a placeholder list.
@@ -42,13 +47,50 @@ _KNOWN_MODES = ("dir", "dns", "vhost")
 # Path tokens that mark a find sensitive enough to lift above "info" when it
 # also answers 200. Matched on word boundaries so "/monkey" (contains "key")
 # does not trip the "key" rule.
-_SENSITIVE_TOKENS = frozenset({
-    "admin", "admins", "backup", "backups", "config", "configuration",
-    "secret", "secrets", "key", "keys", "password", "passwords",
-    "db", "database", "sql", "shell", "upload", "uploads",
-})
+_SENSITIVE_TOKENS = frozenset(
+    {
+        "admin",
+        "admins",
+        "backup",
+        "backups",
+        "config",
+        "configuration",
+        "secret",
+        "secrets",
+        "key",
+        "keys",
+        "password",
+        "passwords",
+        "db",
+        "database",
+        "sql",
+        "shell",
+        "upload",
+        "uploads",
+    }
+)
 # Dotfile-style markers never split into tokens, so match them on the raw path.
 _DOTFILE_MARKERS = (".git", ".env")
+
+# urfave/cli (gobuster >= 3.8) prints "Incorrect Usage: ..." plus the whole
+# help page and exits 1 when it rejects a flag. Such a dump is never a
+# discovery run, so output carrying the marker or the help skeleton yields no
+# findings at all — every heading line is a single token the entry regex
+# would otherwise record as a discovered path.
+_USAGE_MARKERS = ("Incorrect Usage", "flag provided but not defined")
+_USAGE_HEADINGS = frozenset(
+    {
+        "NAME:",
+        "USAGE:",
+        "COMMANDS:",
+        "OPTIONS:",
+        "VERSION:",
+        "DESCRIPTION:",
+        "GLOBAL OPTIONS:",
+        "COPYRIGHT:",
+        "AUTHOR:",
+    }
+)
 
 _TOKEN_RE = re.compile(r"[^a-z0-9]+")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -97,13 +139,16 @@ class GobusterPlugin(SaberPlugin):
     name = "gobuster"
     risk_level = "active"
 
-    def __init__(self, binary: str | None = None,
-                 wordlist: str = "",
-                 threads: int = _DEFAULT_THREADS,
-                 modes: tuple[str, ...] | list[str] = _DEFAULT_MODES,
-                 timeout_sec: int = _DEFAULT_TIMEOUT_SEC,
-                 runner: Any = None,
-                 scheme_probe: Any = None) -> None:
+    def __init__(
+        self,
+        binary: str | None = None,
+        wordlist: str = "",
+        threads: int = _DEFAULT_THREADS,
+        modes: tuple[str, ...] | list[str] = _DEFAULT_MODES,
+        timeout_sec: int = _DEFAULT_TIMEOUT_SEC,
+        runner: Any = None,
+        scheme_probe: Any = None,
+    ) -> None:
         """`runner` injects the subprocess call so tests never spawn gobuster.
         `scheme_probe` injects the http/https probe for the same reason."""
         self._binary = binary
@@ -156,14 +201,30 @@ class GobusterPlugin(SaberPlugin):
 
     def _build_argv(self, exe: str, mode: str, url: str) -> list[str]:
         # dns brute-forces a domain, not a URL; the other modes take -u.
+        # gobuster 3.8 (urfave/cli v2) renamed dns -d to --domain (--do) —
+        # --domain is the one spelling valid across old and new builds.
         if mode == "dns":
-            subject = urlsplit(url).hostname or url.split("://", 1)[-1].split("/")[0].split(":")[0]
-            head = ["-d", subject]
+            subject = (
+                urlsplit(url).hostname
+                or url.split("://", 1)[-1].split("/")[0].split(":")[0]
+            )
+            head = ["--domain", subject]
         else:
             head = ["-u", url]
         # -q quiet, --ne no stderr noise, --np no progress, --nc no color.
-        return [exe, mode, *head, "-w", self.wordlist,
-                "-t", str(self.threads), "-q", "--ne", "--np", "--nc"]
+        return [
+            exe,
+            mode,
+            *head,
+            "-w",
+            self.wordlist,
+            "-t",
+            str(self.threads),
+            "-q",
+            "--ne",
+            "--np",
+            "--nc",
+        ]
 
     # ---------- parsing ----------
 
@@ -173,15 +234,21 @@ class GobusterPlugin(SaberPlugin):
 
         Strips ANSI color (in case --nc is ignored by an older build), drops
         noise lines, and keeps both the modern "(Status: N) [Size: N]" form
-        and the legacy bare-path form.
+        and the legacy bare-path form. A rejected-flag help dump is detected
+        and discarded whole (see _USAGE_MARKERS): its heading lines are
+        single tokens the entry regex would otherwise record as paths.
         """
         entries: list[dict[str, Any]] = []
-        for raw in stdout.splitlines():
-            line = _ANSI_RE.sub("", raw).strip()
-            if not line:
+        lines = [_ANSI_RE.sub("", raw).strip() for raw in stdout.splitlines()]
+        if any(marker in line for line in lines for marker in _USAGE_MARKERS):
+            return []
+        if {"NAME:", "USAGE:", "OPTIONS:"} <= set(lines):
+            return []
+        for line in lines:
+            if not line or line in _USAGE_HEADINGS:
                 continue
-            if line.startswith("Found:"):        # gobuster dns/vhost prefix
-                line = line[len("Found:"):].strip()
+            if line.startswith("Found:"):  # gobuster dns/vhost prefix
+                line = line[len("Found:") :].strip()
             if not line:
                 continue
             match = _ENTRY_RE.match(line)
@@ -195,9 +262,9 @@ class GobusterPlugin(SaberPlugin):
             if mode == "dir" and not path.startswith("/"):
                 path = "/" + path
             status = int(match.group("status")) if match.group("status") else None
-            entries.append({"path": path,
-                            "status": status,
-                            "size": match.group("size")})
+            entries.append(
+                {"path": path, "status": status, "size": match.group("size")}
+            )
         return entries
 
     @staticmethod
@@ -215,32 +282,54 @@ class GobusterPlugin(SaberPlugin):
 
         exe = find_binary("gobuster", self._binary, bundled=_BUNDLED)
         if exe is None:
-            ctx.evidence.audit(actor="gobuster", action="binary.missing",
-                               target="*", detail={})
-            return {"module": self.name, "results": [],
-                    "error": "gobuster binary not found"}
+            ctx.evidence.audit(
+                actor="gobuster", action="binary.missing", target="*", detail={}
+            )
+            return {
+                "module": self.name,
+                "results": [],
+                "error": "gobuster binary not found",
+            }
 
         # gobuster refuses to run without a wordlist, and so do we — but with
         # an error that names the config key instead of a mystery exit code.
         if not self.wordlist or not Path(self.wordlist).is_file():
-            ctx.evidence.audit(actor="gobuster", action="wordlist.missing",
-                               target="*", detail={"wordlist": self.wordlist})
-            return {"module": self.name, "results": [],
-                    "error": "gobuster requires a wordlist (set modules.gobuster.wordlist)"}
+            ctx.evidence.audit(
+                actor="gobuster",
+                action="wordlist.missing",
+                target="*",
+                detail={"wordlist": self.wordlist},
+            )
+            return {
+                "module": self.name,
+                "results": [],
+                "error": "gobuster requires a wordlist (set modules.gobuster.wordlist)",
+            }
 
         unsupported = [m for m in self.modes if m not in _KNOWN_MODES]
         if unsupported:
-            ctx.evidence.audit(actor="gobuster", action="mode.unsupported",
-                               target="*", detail={"modes": unsupported})
-            return {"module": self.name, "results": [],
-                    "error": f"unsupported gobuster mode(s): {', '.join(unsupported)}"}
+            ctx.evidence.audit(
+                actor="gobuster",
+                action="mode.unsupported",
+                target="*",
+                detail={"modes": unsupported},
+            )
+            return {
+                "module": self.name,
+                "results": [],
+                "error": f"unsupported gobuster mode(s): {', '.join(unsupported)}",
+            }
 
         results: list[dict[str, Any]] = []
         for target in targets:
             decision = ctx.scope.check(target)
             if not decision:
-                ctx.evidence.audit(actor="gobuster", action="target.skipped",
-                                   target=target, detail={"reason": decision.reason})
+                ctx.evidence.audit(
+                    actor="gobuster",
+                    action="target.skipped",
+                    target=target,
+                    detail={"reason": decision.reason},
+                )
                 continue
 
             # gobuster wants a URL for dir/vhost. Probe the wire to pick the
@@ -249,49 +338,97 @@ class GobusterPlugin(SaberPlugin):
                 url = target
             else:
                 scheme = self._scheme_probe(decision.target, decision.resolved)
-                ctx.evidence.audit(actor="gobuster", action="scheme.probe",
-                                   target=target,
-                                   detail={"scheme": scheme,
-                                           "resolved": decision.resolved})
+                ctx.evidence.audit(
+                    actor="gobuster",
+                    action="scheme.probe",
+                    target=target,
+                    detail={"scheme": scheme, "resolved": decision.resolved},
+                )
                 url = f"{scheme}://{target}"
 
             for mode in self.modes:
                 argv = self._build_argv(exe, mode, url)
 
                 if ctx.dry_run:
-                    ctx.evidence.audit(actor="gobuster", action="gobuster.dry_run",
-                                       target=target,
-                                       detail={"would_run": argv, "mode": mode})
-                    results.append({"target": target, "mode": mode,
-                                    "findings": [], "dry_run": True})
+                    ctx.evidence.audit(
+                        actor="gobuster",
+                        action="gobuster.dry_run",
+                        target=target,
+                        detail={"would_run": argv, "mode": mode},
+                    )
+                    results.append(
+                        {
+                            "target": target,
+                            "mode": mode,
+                            "findings": [],
+                            "dry_run": True,
+                        }
+                    )
                     continue
 
-                ctx.evidence.audit(actor="gobuster", action="gobuster.start",
-                                   target=target,
-                                   detail={"argv": argv, "mode": mode})
+                ctx.evidence.audit(
+                    actor="gobuster",
+                    action="gobuster.start",
+                    target=target,
+                    detail={"argv": argv, "mode": mode},
+                )
                 try:
                     proc = self._runner(argv, self.timeout_sec)
                 except subprocess.TimeoutExpired:
-                    ctx.evidence.audit(actor="gobuster", action="gobuster.timeout",
-                                       target=target,
-                                       detail={"mode": mode,
-                                               "timeout": self.timeout_sec})
-                    results.append({"target": target, "mode": mode,
-                                    "findings": [], "error": "timeout"})
+                    ctx.evidence.audit(
+                        actor="gobuster",
+                        action="gobuster.timeout",
+                        target=target,
+                        detail={"mode": mode, "timeout": self.timeout_sec},
+                    )
+                    results.append(
+                        {
+                            "target": target,
+                            "mode": mode,
+                            "findings": [],
+                            "error": "timeout",
+                        }
+                    )
                     continue
                 except OSError as exc:
-                    ctx.evidence.audit(actor="gobuster", action="gobuster.error",
-                                       target=target,
-                                       detail={"mode": mode, "error": str(exc)})
-                    results.append({"target": target, "mode": mode,
-                                    "findings": [], "error": str(exc)})
+                    ctx.evidence.audit(
+                        actor="gobuster",
+                        action="gobuster.error",
+                        target=target,
+                        detail={"mode": mode, "error": str(exc)},
+                    )
+                    results.append(
+                        {
+                            "target": target,
+                            "mode": mode,
+                            "findings": [],
+                            "error": str(exc),
+                        }
+                    )
                     continue
 
                 entries = self._parse_entries(proc.stdout or "", mode)
+                if proc.returncode != 0:
+                    # A partial run still parses (gobuster exits 1 on a bad
+                    # wordlist after printing real finds) — but the stderr
+                    # hint must reach the audit log either way.
+                    stderr_lines = (proc.stderr or "").strip().splitlines()
+                    ctx.evidence.audit(
+                        actor="gobuster",
+                        action="gobuster.nonzero",
+                        target=target,
+                        detail={
+                            "mode": mode,
+                            "returncode": proc.returncode,
+                            "stderr": stderr_lines[0][:200] if stderr_lines else "",
+                        },
+                    )
                 findings = []
                 for entry in entries:
                     status = entry["status"]
-                    title = f"{entry['path']} (HTTP {status})" if status else entry["path"]
+                    title = (
+                        f"{entry['path']} (HTTP {status})" if status else entry["path"]
+                    )
                     severity = self._severity(entry["path"], status)
                     finding = {
                         "title": title,
@@ -303,19 +440,36 @@ class GobusterPlugin(SaberPlugin):
                         "url": url,
                     }
                     findings.append(finding)
-                    ctx.evidence.record_finding(Finding(
-                        module=self.name, target=target,
-                        severity=severity,
-                        title=title,
-                        evidence=finding,
-                    ))
-                ctx.evidence.audit(actor="gobuster", action="gobuster.done",
-                                   target=target,
-                                   detail={"mode": mode, "findings": len(entries),
-                                           "returncode": proc.returncode})
-                results.append({"target": target, "mode": mode,
-                                "findings": findings,
-                                "returncode": proc.returncode})
+                    ctx.evidence.record_finding(
+                        Finding(
+                            module=self.name,
+                            target=target,
+                            severity=severity,
+                            title=title,
+                            evidence=finding,
+                        )
+                    )
+                ctx.evidence.audit(
+                    actor="gobuster",
+                    action="gobuster.done",
+                    target=target,
+                    detail={
+                        "mode": mode,
+                        "findings": len(entries),
+                        "returncode": proc.returncode,
+                    },
+                )
+                result = {
+                    "target": target,
+                    "mode": mode,
+                    "findings": findings,
+                    "returncode": proc.returncode,
+                }
+                if proc.returncode != 0 and not entries:
+                    result["error"] = (
+                        f"gobuster exited {proc.returncode} with no results"
+                    )
+                results.append(result)
         return {"module": self.name, "results": results}
 
 
