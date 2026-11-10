@@ -935,4 +935,35 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         rdns_user_agent=str(
             rdns_mod.get("user_agent", DEFAULT_CONFIG["modules"]["rdns"]["user_agent"])
         ),
+        # --- ctlogs (mapping ini pernah hilang: yaml diabaikan diam-diam) -----
+        ctlogs_base_url=str(
+            ctlogs_mod.get("base_url", DEFAULT_CONFIG["modules"]["ctlogs"]["base_url"])
+        ),
+        ctlogs_timeout_sec=int(
+            ctlogs_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["ctlogs"]["timeout_sec"]
+            )
+        ),
+        ctlogs_max_hosts=int(
+            ctlogs_mod.get(
+                "max_hosts", DEFAULT_CONFIG["modules"]["ctlogs"]["max_hosts"]
+            )
+        ),
+        ctlogs_resolve=bool(
+            ctlogs_mod.get("resolve", DEFAULT_CONFIG["modules"]["ctlogs"]["resolve"])
+        ),
+        ctlogs_user_agent=str(
+            ctlogs_mod.get(
+                "user_agent", DEFAULT_CONFIG["modules"]["ctlogs"]["user_agent"]
+            )
+        ),
+        # --- probe ------------------------------------------------------------
+        probe_timeout_sec=int(
+            probe_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["probe"]["timeout_sec"]
+            )
+        ),
+        probe_delay_sec=float(
+            probe_mod.get("delay_sec", DEFAULT_CONFIG["modules"]["probe"]["delay_sec"])
+        ),
     )

@@ -364,3 +364,50 @@ def test_explicit_constructor_argument_wins(tmp_path) -> None:
         ["wing.com"],
     )
     assert out["results"][0]["ct_hosts"] == 1
+
+
+def test_yaml_keys_documented_in_example_map(tmp_path) -> None:
+    """saber.yaml.example documents modules.ctlogs.ctlogs_*; load_config must
+    accept the prefixed form as well as the bare one (bare wins when both).
+
+    Regression guard: the ctlogs mappings were once parsed but never passed
+    to the constructor — ctlogs config was silently ignored.
+    """
+    from saber.core.config import load_config
+
+    prefixed = tmp_path / "prefixed.yaml"
+    prefixed.write_text(
+        "modules:\n"
+        "  ctlogs:\n"
+        "    ctlogs_timeout_sec: 9\n"
+        "    ctlogs_max_hosts: 33\n"
+        "    ctlogs_resolve: false\n"
+        '    ctlogs_base_url: "https://ct.example.org"\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(prefixed)
+    assert cfg.ctlogs_timeout_sec == 9
+    assert cfg.ctlogs_max_hosts == 33
+    assert cfg.ctlogs_resolve is False
+    assert cfg.ctlogs_base_url == "https://ct.example.org"
+
+    bare = tmp_path / "bare.yaml"
+    bare.write_text(
+        "modules:\n"
+        "  ctlogs:\n"
+        "    timeout_sec: 4\n"
+        "    max_hosts: 12\n"
+        "    resolve: false\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(bare)
+    assert cfg.ctlogs_timeout_sec == 4
+    assert cfg.ctlogs_max_hosts == 12
+    assert cfg.ctlogs_resolve is False
+
+    both = tmp_path / "both.yaml"
+    both.write_text(
+        "modules:\n  ctlogs:\n    timeout_sec: 3\n    ctlogs_timeout_sec: 9\n",
+        encoding="utf-8",
+    )
+    assert load_config(both).ctlogs_timeout_sec == 3

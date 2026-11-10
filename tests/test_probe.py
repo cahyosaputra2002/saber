@@ -339,3 +339,38 @@ def test_timeout_read_from_config(tmp_path) -> None:
     ctx = make_ctx(tmp_path, ["*.wing.com"], config=cfg)
     run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
     assert http.calls[0]["timeout"] == 7
+
+
+def test_yaml_keys_documented_in_example_map(tmp_path) -> None:
+    """saber.yaml.example documents modules.probe.probe_*; load_config must
+    accept the prefixed form as well as the bare one (bare wins when both).
+
+    Regression guard: the ctlogs/probe mappings were once parsed but never
+    passed to the constructor — config was silently ignored.
+    """
+    from saber.core.config import load_config
+
+    prefixed = tmp_path / "prefixed.yaml"
+    prefixed.write_text(
+        "modules:\n  probe:\n    probe_timeout_sec: 9\n    probe_delay_sec: 1.5\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(prefixed)
+    assert cfg.probe_timeout_sec == 9
+    assert cfg.probe_delay_sec == 1.5
+
+    bare = tmp_path / "bare.yaml"
+    bare.write_text(
+        "modules:\n  probe:\n    timeout_sec: 4\n    delay_sec: 0.5\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(bare)
+    assert cfg.probe_timeout_sec == 4
+    assert cfg.probe_delay_sec == 0.5
+
+    both = tmp_path / "both.yaml"
+    both.write_text(
+        "modules:\n  probe:\n    timeout_sec: 3\n    probe_timeout_sec: 9\n",
+        encoding="utf-8",
+    )
+    assert load_config(both).probe_timeout_sec == 3
