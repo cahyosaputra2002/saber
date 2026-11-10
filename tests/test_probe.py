@@ -140,22 +140,27 @@ def test_exactly_one_request_per_target(tmp_path) -> None:
     assert "probe.request" in audit_actions(ctx)
 
 
-def test_expired_or_refused_status_is_a_result_not_a_crash(tmp_path) -> None:
+def test_http_error_status_is_alive_not_down(tmp_path) -> None:
+    """RealHttp sets error="HTTP 404" on HTTPError, but a server answering
+    404/503 is alive — only a transport failure (status 0) counts as down."""
     http = FakeHttp(
         {
             "https://www.wing.com/": HttpResponse(
-                status=403,
+                status=404,
                 url="https://www.wing.com/",
-                body="nope",
-                headers={"server": "gws"},
+                body="not found",
+                headers={"server": "ESF"},
+                error="HTTP 404",
             ),
         }
     )
     ctx = make_ctx(tmp_path, ["*.wing.com"])
     out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
     res = out["results"][0]
-    assert res["status"] == 403
-    assert res["server"] == "gws"
+    assert res["status"] == 404
+    assert res["down"] is False
+    assert res["server"] == "ESF"
+    assert len(ctx.evidence.findings_for("www.wing.com")) == 1
 
 
 def test_down_host_records_no_finding(tmp_path) -> None:

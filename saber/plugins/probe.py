@@ -217,9 +217,12 @@ class ProbePlugin(SaberPlugin):
     ) -> ProbeResult:
         res = ProbeResult(target=target, url=url)
 
-        if resp.status == 0 or resp.error:
+        if resp.status == 0:
+            # Transport failure only (refused, timeout, TLS abort): the host
+            # never spoke HTTP. Any HTTP status — even 404/503 — means the
+            # server is ALIVE; the audit trail keeps the status either way.
             res.down = True
-            res.error = resp.error or f"HTTP {resp.status}"
+            res.error = resp.error or "connection failed"
             ctx.evidence.audit(
                 actor=self.name,
                 action="probe.down",
@@ -229,6 +232,7 @@ class ProbePlugin(SaberPlugin):
             return res
 
         res.status = resp.status
+        res.error = resp.error if resp.error else ""
         res.final_url = resp.url or url
         # Normalize only for the comparison: a final_url that legitimately
         # ends with "/" must not be mangled in the recorded evidence.
