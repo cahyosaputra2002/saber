@@ -23,7 +23,8 @@ target. They stay non-destructive by construction: error text, echoed
 markers, measured delay and stock config-file reads. Nothing is written, no
 credential is attempted, and no destructive SQL (DROP/UPDATE/DELETE) is ever
 sent. The per-target request budget (webverify_max_requests, 0 = uncapped)
-bounds the blast radius, and --dry-run records the full intent (payload list
+bounds the blast radius, `webverify_families` selects which probe families
+run (empty = all 5), and --dry-run records the full intent (payload list
 and per-family request count) without producing any traffic.
 
 Every request goes through the injectable HttpProvider, so tests never touch
@@ -71,16 +72,30 @@ SQLI_PAYLOADS = [
 ]
 
 SQLI_ERRORS = [
-    "sql syntax", "you have an error in your sql", "warning: mysql",
-    "mysqli_", "mysql_", "oracle error", "ora-", "postgresql", "pg_query",
-    "psql", "sqlite3", "sqlite_", "sqlstate", "incorrect syntax near",
-    "unclosed quotation mark", "syntax error at or near",
-    "odbc sql server driver", "sql server error", "invalid query",
+    "sql syntax",
+    "you have an error in your sql",
+    "warning: mysql",
+    "mysqli_",
+    "mysql_",
+    "oracle error",
+    "ora-",
+    "postgresql",
+    "pg_query",
+    "psql",
+    "sqlite3",
+    "sqlite_",
+    "sqlstate",
+    "incorrect syntax near",
+    "unclosed quotation mark",
+    "syntax error at or near",
+    "odbc sql server driver",
+    "sql server error",
+    "invalid query",
 ]
 
 XSS_PAYLOADS = [
     "<script>alert(1)</script>",
-    "\"><script>alert(1)</script>",
+    '"><script>alert(1)</script>',
     "'><img src=x onerror=alert(1)>",
     "<svg/onload=alert(1)>",
     "javascript:alert(1)",
@@ -142,8 +157,7 @@ def _cmdi_hit(body: str) -> bool:
 
 def _sub(url: str, payload: str, encode: bool = True) -> str:
     """Replace the PAYLOAD placeholder with one canary payload."""
-    return url.replace("PAYLOAD",
-                       quote(payload, safe="") if encode else payload)
+    return url.replace("PAYLOAD", quote(payload, safe="") if encode else payload)
 
 
 def _header(resp: HttpResponse, name: str) -> str:
@@ -159,7 +173,7 @@ class _Budget:
     """Per-target request accounting. `hit` is sticky once the cap is met;
     `sent`/`failed` let each family score only its own requests."""
 
-    cap: int = 0          # 0 = uncapped
+    cap: int = 0  # 0 = uncapped
     sent: int = 0
     failed: int = 0
     hit: bool = False
@@ -167,26 +181,38 @@ class _Budget:
 
 class WebverifyPlugin(SaberPlugin):
     name = "webverify"
-    risk_level = "active"   # sends payload-bearing requests at the target
+    risk_level = "active"  # sends payload-bearing requests at the target
 
     _UNSET: Any = object()
 
-    def __init__(self, timeout_sec: Any = _UNSET, sleep_sec: Any = _UNSET,
-                 time_threshold: Any = _UNSET, max_requests: Any = _UNSET,
-                 http: HttpProvider | None = None) -> None:
+    def __init__(
+        self,
+        timeout_sec: Any = _UNSET,
+        sleep_sec: Any = _UNSET,
+        time_threshold: Any = _UNSET,
+        max_requests: Any = _UNSET,
+        families: Any = _UNSET,
+        http: HttpProvider | None = None,
+    ) -> None:
         """`http` is injected so tests run without a network. Timeout, sleep
-        length, time threshold and request budget fall back to
-        GuardrailConfig unless set here."""
-        self._explicit = not (timeout_sec is self._UNSET
-                              and sleep_sec is self._UNSET
-                              and time_threshold is self._UNSET
-                              and max_requests is self._UNSET)
+        length, time threshold, request budget and family selection fall back
+        to GuardrailConfig unless set here. `families` (list of family names,
+        None or empty = all) keeps a single-family probe — e.g. redirect-only,
+        4 requests — from having to pay for the unrelated families first."""
+        self._explicit = not (
+            timeout_sec is self._UNSET
+            and sleep_sec is self._UNSET
+            and time_threshold is self._UNSET
+            and max_requests is self._UNSET
+            and families is self._UNSET
+        )
         self.timeout_sec = 15 if timeout_sec is self._UNSET else int(timeout_sec)
         self.sleep_sec = 5 if sleep_sec is self._UNSET else int(sleep_sec)
-        self.time_threshold = (4.0 if time_threshold is self._UNSET
-                               else float(time_threshold))
-        self.max_requests = (0 if max_requests is self._UNSET
-                             else int(max_requests))
+        self.time_threshold = (
+            4.0 if time_threshold is self._UNSET else float(time_threshold)
+        )
+        self.max_requests = 0 if max_requests is self._UNSET else int(max_requests)
+        self.families = None if families is self._UNSET else [str(f) for f in families]
         self.http: HttpProvider = http if http is not None else RealHttp()
 
     # ---------- helpers ----------
@@ -202,17 +228,33 @@ class WebverifyPlugin(SaberPlugin):
             f"1 AND pg_sleep({s})-- -",
         ]
 
-    def _record(self, ctx: ModuleContext, target: str, severity: str,
-                title: str, evidence: dict[str, Any]) -> dict[str, Any]:
-        ctx.evidence.record_finding(Finding(
-            module=self.name, target=target, severity=severity,
-            title=title, evidence=evidence,
-        ))
+    def _record(
+        self,
+        ctx: ModuleContext,
+        target: str,
+        severity: str,
+        title: str,
+        evidence: dict[str, Any],
+    ) -> dict[str, Any]:
+        ctx.evidence.record_finding(
+            Finding(
+                module=self.name,
+                target=target,
+                severity=severity,
+                title=title,
+                evidence=evidence,
+            )
+        )
         return evidence
 
-    def _fetch(self, budget: _Budget, url: str, ctx: ModuleContext,
-               target: str, follow_redirects: bool = True
-               ) -> HttpResponse | None:
+    def _fetch(
+        self,
+        budget: _Budget,
+        url: str,
+        ctx: ModuleContext,
+        target: str,
+        follow_redirects: bool = True,
+    ) -> HttpResponse | None:
         """One request, budget-guarded. None means "not answered": either the
         per-target cap was reached (audited once) or the provider failed
         (audited per request). Connection-level failures (status 0) come back
@@ -220,26 +262,35 @@ class WebverifyPlugin(SaberPlugin):
         if budget.cap and budget.sent >= budget.cap:
             if not budget.hit:
                 budget.hit = True
-                ctx.evidence.audit(actor=self.name, action="webverify.budget",
-                                   target=target,
-                                   detail={"cap": budget.cap,
-                                           "sent": budget.sent})
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="webverify.budget",
+                    target=target,
+                    detail={"cap": budget.cap, "sent": budget.sent},
+                )
             return None
         budget.sent += 1
         try:
-            resp = self.http.get(url, timeout=float(self.timeout_sec),
-                                 follow_redirects=follow_redirects)
+            resp = self.http.get(
+                url, timeout=float(self.timeout_sec), follow_redirects=follow_redirects
+            )
         except Exception as exc:  # a flaky provider must not kill the run
             budget.failed += 1
-            ctx.evidence.audit(actor=self.name, action="webverify.probe_failed",
-                               target=target, detail={"url": url,
-                                                      "error": str(exc)})
+            ctx.evidence.audit(
+                actor=self.name,
+                action="webverify.probe_failed",
+                target=target,
+                detail={"url": url, "error": str(exc)},
+            )
             return None
         if resp.status == 0:
             budget.failed += 1
-            ctx.evidence.audit(actor=self.name, action="webverify.probe_failed",
-                               target=target, detail={"url": url,
-                                                      "error": resp.error})
+            ctx.evidence.audit(
+                actor=self.name,
+                action="webverify.probe_failed",
+                target=target,
+                detail={"url": url, "error": resp.error},
+            )
         return resp
 
     @staticmethod
@@ -250,15 +301,15 @@ class WebverifyPlugin(SaberPlugin):
 
     # ---------- families (one canary payload per request) ----------
 
-    def _sqli(self, target: str, ctx: ModuleContext,
-              budget: _Budget) -> tuple[str, list[dict[str, Any]]]:
+    def _sqli(
+        self, target: str, ctx: ModuleContext, budget: _Budget
+    ) -> tuple[str, list[dict[str, Any]]]:
         sent0, failed0 = budget.sent, budget.failed
         base = self._fetch(budget, _sub(target, MARKER), ctx, target)
         if base is None:
             return ("budget" if budget.hit else "unreachable"), []
         if base.status == 0:
-            return self._status(budget.failed - failed0,
-                                budget.sent - sent0, []), []
+            return self._status(budget.failed - failed0, budget.sent - sent0, []), []
         base_len = len(base.body or "")
         base_status = base.status
 
@@ -276,8 +327,10 @@ class WebverifyPlugin(SaberPlugin):
             if hits:
                 err_payloads.append(payload)
                 err_marks.update(hits)
-            elif (r.status == base_status
-                  and abs(len(r.body or "") - base_len) > BOOLEAN_SIZE_DIFF):
+            elif (
+                r.status == base_status
+                and abs(len(r.body or "") - base_len) > BOOLEAN_SIZE_DIFF
+            ):
                 bool_sizes[payload] = len(r.body or "")
 
         timed: dict[str, float] = {}
@@ -296,39 +349,67 @@ class WebverifyPlugin(SaberPlugin):
         parts: list[str] = []
         if err_payloads:
             parts.append(f"error:{len(err_payloads)}")
-            findings.append(self._record(
-                ctx, target, "high",
-                "webverify: error-based SQL injection confirmed",
-                {"family": "sqli.error_based", "url": target,
-                 "payloads": err_payloads, "markers": sorted(err_marks)}))
+            findings.append(
+                self._record(
+                    ctx,
+                    target,
+                    "high",
+                    "webverify: error-based SQL injection confirmed",
+                    {
+                        "family": "sqli.error_based",
+                        "url": target,
+                        "payloads": err_payloads,
+                        "markers": sorted(err_marks),
+                    },
+                )
+            )
         if bool_sizes:
             parts.append(f"boolean:{len(bool_sizes)}")
-            findings.append(self._record(
-                ctx, target, "low",
-                "webverify: possible boolean-based SQLi (response size changed)",
-                {"family": "sqli.boolean", "url": target,
-                 "payloads": bool_sizes, "baseline_bytes": base_len}))
+            findings.append(
+                self._record(
+                    ctx,
+                    target,
+                    "low",
+                    "webverify: possible boolean-based SQLi (response size changed)",
+                    {
+                        "family": "sqli.boolean",
+                        "url": target,
+                        "payloads": bool_sizes,
+                        "baseline_bytes": base_len,
+                    },
+                )
+            )
         if timed:
             parts.append(f"time:{len(timed)}")
-            findings.append(self._record(
-                ctx, target, "high",
-                "webverify: time-based SQL injection confirmed",
-                {"family": "sqli.time_based", "url": target,
-                 "delays": timed, "threshold": self.time_threshold}))
+            findings.append(
+                self._record(
+                    ctx,
+                    target,
+                    "high",
+                    "webverify: time-based SQL injection confirmed",
+                    {
+                        "family": "sqli.time_based",
+                        "url": target,
+                        "delays": timed,
+                        "threshold": self.time_threshold,
+                    },
+                )
+            )
         if budget.hit:
             parts.append("budget")
-        return self._status(budget.failed - failed0,
-                            budget.sent - sent0, parts), findings
+        return self._status(
+            budget.failed - failed0, budget.sent - sent0, parts
+        ), findings
 
-    def _xss(self, target: str, ctx: ModuleContext,
-             budget: _Budget) -> tuple[str, list[dict[str, Any]]]:
+    def _xss(
+        self, target: str, ctx: ModuleContext, budget: _Budget
+    ) -> tuple[str, list[dict[str, Any]]]:
         sent0, failed0 = budget.sent, budget.failed
         base = self._fetch(budget, _sub(target, MARKER), ctx, target)
         if base is None:
             return ("budget" if budget.hit else "unreachable"), []
         if base.status == 0:
-            return self._status(budget.failed - failed0,
-                                budget.sent - sent0, []), []
+            return self._status(budget.failed - failed0, budget.sent - sent0, []), []
         if MARKER not in (base.body or ""):
             # The parameter is not reflected at all: reflected XSS through it
             # is impossible, and no payload request is worth sending.
@@ -359,25 +440,35 @@ class WebverifyPlugin(SaberPlugin):
         parts: list[str] = []
         if unescaped:
             parts.append(f"unescaped:{len(unescaped)}")
-            findings.append(self._record(
-                ctx, target, "high",
-                "webverify: reflected XSS - payload returned unescaped",
-                {"family": "xss.unescaped", "url": target,
-                 "payloads": unescaped}))
+            findings.append(
+                self._record(
+                    ctx,
+                    target,
+                    "high",
+                    "webverify: reflected XSS - payload returned unescaped",
+                    {"family": "xss.unescaped", "url": target, "payloads": unescaped},
+                )
+            )
         if encoded:
             parts.append(f"encoded:{len(encoded)}")
-            findings.append(self._record(
-                ctx, target, "info",
-                "webverify: parameter reflection needs a manual context check",
-                {"family": "xss.encoded", "url": target,
-                 "payloads": encoded}))
+            findings.append(
+                self._record(
+                    ctx,
+                    target,
+                    "info",
+                    "webverify: parameter reflection needs a manual context check",
+                    {"family": "xss.encoded", "url": target, "payloads": encoded},
+                )
+            )
         if budget.hit:
             parts.append("budget")
-        return self._status(budget.failed - failed0,
-                            budget.sent - sent0, parts), findings
+        return self._status(
+            budget.failed - failed0, budget.sent - sent0, parts
+        ), findings
 
-    def _cmdi(self, target: str, ctx: ModuleContext,
-              budget: _Budget) -> tuple[str, list[dict[str, Any]]]:
+    def _cmdi(
+        self, target: str, ctx: ModuleContext, budget: _Budget
+    ) -> tuple[str, list[dict[str, Any]]]:
         sent0, failed0 = budget.sent, budget.failed
         confirmed: list[str] = []
         for payload in CMDI_PAYLOADS:
@@ -393,24 +484,29 @@ class WebverifyPlugin(SaberPlugin):
         parts: list[str] = []
         if confirmed:
             parts.append(f"executed:{len(confirmed)}")
-            findings.append(self._record(
-                ctx, target, "critical",
-                "webverify: command injection confirmed (echo marker executed)",
-                {"family": "cmdi.executed", "url": target,
-                 "payloads": confirmed}))
+            findings.append(
+                self._record(
+                    ctx,
+                    target,
+                    "critical",
+                    "webverify: command injection confirmed (echo marker executed)",
+                    {"family": "cmdi.executed", "url": target, "payloads": confirmed},
+                )
+            )
         if budget.hit:
             parts.append("budget")
-        return self._status(budget.failed - failed0,
-                            budget.sent - sent0, parts), findings
+        return self._status(
+            budget.failed - failed0, budget.sent - sent0, parts
+        ), findings
 
-    def _lfi(self, target: str, ctx: ModuleContext,
-             budget: _Budget) -> tuple[str, list[dict[str, Any]]]:
+    def _lfi(
+        self, target: str, ctx: ModuleContext, budget: _Budget
+    ) -> tuple[str, list[dict[str, Any]]]:
         # LFI payloads carry their own encodings, so they are substituted raw.
         sent0, failed0 = budget.sent, budget.failed
         by_desc: dict[str, list[str]] = {}
         for payload in LFI_PAYLOADS:
-            r = self._fetch(budget, _sub(target, payload, encode=False),
-                            ctx, target)
+            r = self._fetch(budget, _sub(target, payload, encode=False), ctx, target)
             if r is None:
                 break
             if r.status == 0:
@@ -423,9 +519,9 @@ class WebverifyPlugin(SaberPlugin):
                     break
             if not desc and payload.startswith("php://"):
                 try:
-                    decoded = base64.b64decode(body[:FILTER_BODY_SLICE],
-                                               validate=True).decode("utf-8",
-                                                                     "ignore")
+                    decoded = base64.b64decode(
+                        body[:FILTER_BODY_SLICE], validate=True
+                    ).decode("utf-8", "ignore")
                 except ValueError:
                     decoded = ""
                 for mark, candidate in LFI_MARKS:
@@ -439,27 +535,43 @@ class WebverifyPlugin(SaberPlugin):
         parts: list[str] = []
         if by_desc:
             for desc, payloads in by_desc.items():
-                findings.append(self._record(
-                    ctx, target, "high",
-                    f"webverify: LFI - {desc} readable",
-                    {"family": "lfi.read", "url": target,
-                     "payloads": payloads, "content": desc}))
+                findings.append(
+                    self._record(
+                        ctx,
+                        target,
+                        "high",
+                        f"webverify: LFI - {desc} readable",
+                        {
+                            "family": "lfi.read",
+                            "url": target,
+                            "payloads": payloads,
+                            "content": desc,
+                        },
+                    )
+                )
             parts.append(f"read:{len(by_desc)}")
         if budget.hit:
             parts.append("budget")
-        return self._status(budget.failed - failed0,
-                            budget.sent - sent0, parts), findings
+        return self._status(
+            budget.failed - failed0, budget.sent - sent0, parts
+        ), findings
 
-    def _redirect(self, target: str, ctx: ModuleContext,
-                  budget: _Budget) -> tuple[str, list[dict[str, Any]]]:
+    def _redirect(
+        self, target: str, ctx: ModuleContext, budget: _Budget
+    ) -> tuple[str, list[dict[str, Any]]]:
         # Read the 3xx itself: redirect following must be off or the probe
         # would follow the canary away from the target and lose the header.
         sent0, failed0 = budget.sent, budget.failed
         confirmed: list[str] = []
         locations: list[str] = []
         for payload in REDIRECT_PAYLOADS:
-            r = self._fetch(budget, _sub(target, payload, encode=False),
-                            ctx, target, follow_redirects=False)
+            r = self._fetch(
+                budget,
+                _sub(target, payload, encode=False),
+                ctx,
+                target,
+                follow_redirects=False,
+            )
             if r is None:
                 break
             if r.status == 0:
@@ -474,15 +586,25 @@ class WebverifyPlugin(SaberPlugin):
         parts: list[str] = []
         if confirmed:
             parts.append(f"redirected:{len(confirmed)}")
-            findings.append(self._record(
-                ctx, target, "medium",
-                "webverify: open redirect to arbitrary external domain",
-                {"family": "redirect.open", "url": target,
-                 "payloads": confirmed, "locations": locations}))
+            findings.append(
+                self._record(
+                    ctx,
+                    target,
+                    "medium",
+                    "webverify: open redirect to arbitrary external domain",
+                    {
+                        "family": "redirect.open",
+                        "url": target,
+                        "payloads": confirmed,
+                        "locations": locations,
+                    },
+                )
+            )
         if budget.hit:
             parts.append("budget")
-        return self._status(budget.failed - failed0,
-                            budget.sent - sent0, parts), findings
+        return self._status(
+            budget.failed - failed0, budget.sent - sent0, parts
+        ), findings
 
     # ---------- recommendations ----------
 
@@ -491,21 +613,30 @@ class WebverifyPlugin(SaberPlugin):
         families = {f["family"] for f in findings}
         recs: list[str] = []
         if families & {"sqli.error_based", "sqli.boolean", "sqli.time_based"}:
-            recs.append("Use parameterized queries / prepared statements and "
-                        "validate input at the boundary")
+            recs.append(
+                "Use parameterized queries / prepared statements and "
+                "validate input at the boundary"
+            )
         if "xss.unescaped" in families:
-            recs.append("Output-encode the reflected parameter (context-aware "
-                        "escaping); add a strict CSP as mitigation")
+            recs.append(
+                "Output-encode the reflected parameter (context-aware "
+                "escaping); add a strict CSP as mitigation"
+            )
         if "cmdi.executed" in families:
-            recs.append("Keep user input out of shell invocations; use "
-                        "argument arrays and an allowlist when shelling out "
-                        "is unavoidable")
+            recs.append(
+                "Keep user input out of shell invocations; use "
+                "argument arrays and an allowlist when shelling out "
+                "is unavoidable"
+            )
         if "lfi.read" in families:
-            recs.append("Normalize and allowlist file paths server-side; keep "
-                        "request parameters out of path resolution")
+            recs.append(
+                "Normalize and allowlist file paths server-side; keep "
+                "request parameters out of path resolution"
+            )
         if "redirect.open" in families:
-            recs.append("Validate redirect targets against a server-side "
-                        "allowlist of hosts")
+            recs.append(
+                "Validate redirect targets against a server-side allowlist of hosts"
+            )
         return recs
 
     # ---------- main ----------
@@ -516,95 +647,187 @@ class WebverifyPlugin(SaberPlugin):
             self.sleep_sec = ctx.config.webverify_sleep_sec
             self.time_threshold = ctx.config.webverify_time_threshold
             self.max_requests = ctx.config.webverify_max_requests
+            self.families = ctx.config.webverify_families or None
 
-        families = [
+        all_families = [
             ("sqli", self._sqli),
             ("xss", self._xss),
             ("cmdi", self._cmdi),
             ("lfi", self._lfi),
             ("redirect", self._redirect),
         ]
+        family_counts = {
+            "sqli": 1 + len(SQLI_PAYLOADS) + len(self._time_payloads()),
+            "xss": 1 + len(XSS_PAYLOADS),
+            "cmdi": len(CMDI_PAYLOADS),
+            "lfi": len(LFI_PAYLOADS),
+            "redirect": len(REDIRECT_PAYLOADS),
+        }
+        if self.families is not None:
+            unknown = [
+                f for f in self.families if f not in {name for name, _ in all_families}
+            ]
+            if unknown:
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="webverify.invalid_families",
+                    target=",".join(targets),
+                    detail={
+                        "unknown": unknown,
+                        "known": [name for name, _ in all_families],
+                    },
+                )
+                results = []
+                for target in targets:
+                    reason = (
+                        f"unknown family name(s): {', '.join(unknown)}; "
+                        f"known: {', '.join(name for name, _ in all_families)}"
+                    )
+                    results.append(
+                        {
+                            "target": target,
+                            "findings": [],
+                            "checks": {},
+                            "recommendations": [],
+                            "error": reason,
+                        }
+                    )
+                return {"module": self.name, "results": results}
+            selected = [
+                (name, fn) for name, fn in all_families if name in set(self.families)
+            ]
+        else:
+            selected = all_families
         results: list[dict[str, Any]] = []
         for target in targets:
             decision = ctx.scope.check(target)
             if not decision:
-                ctx.evidence.audit(actor=self.name, action="target.skipped",
-                                   target=target,
-                                   detail={"reason": decision.reason})
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="target.skipped",
+                    target=target,
+                    detail={"reason": decision.reason},
+                )
                 continue
 
             # webverify wants ONE injectable URL: a scheme plus the PAYLOAD
             # placeholder in a parameter value. Anything else is a usage
             # error, reported honestly and without any traffic.
             if "://" not in target or "PAYLOAD" not in target:
-                reason = ("target must be a URL with a PAYLOAD placeholder "
-                          "in one parameter value "
-                          "(e.g. http://host/search?q=PAYLOAD)")
-                ctx.evidence.audit(actor=self.name,
-                                   action="webverify.invalid_target",
-                                   target=target, detail={"reason": reason})
-                results.append({"target": target, "findings": [],
-                                "checks": {}, "recommendations": [],
-                                "error": reason})
+                reason = (
+                    "target must be a URL with a PAYLOAD placeholder "
+                    "in one parameter value "
+                    "(e.g. http://host/search?q=PAYLOAD)"
+                )
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="webverify.invalid_target",
+                    target=target,
+                    detail={"reason": reason},
+                )
+                results.append(
+                    {
+                        "target": target,
+                        "findings": [],
+                        "checks": {},
+                        "recommendations": [],
+                        "error": reason,
+                    }
+                )
                 continue
 
             if ctx.dry_run:
-                counts = {
-                    "sqli": 1 + len(SQLI_PAYLOADS) + len(self._time_payloads()),
-                    "xss": 1 + len(XSS_PAYLOADS),
-                    "cmdi": len(CMDI_PAYLOADS),
-                    "lfi": len(LFI_PAYLOADS),
-                    "redirect": len(REDIRECT_PAYLOADS),
-                }
-                ctx.evidence.audit(actor=self.name, action="webverify.dry_run",
-                                   target=target,
-                                   detail={"url": target,
-                                           "would_fetch": _sub(target, MARKER),
-                                           "payloads": counts,
-                                           "max_requests": self.max_requests})
-                results.append({"target": target, "findings": [], "checks": {},
-                                "recommendations": [], "dry_run": True})
+                counts = {name: family_counts[name] for name, _ in selected}
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="webverify.dry_run",
+                    target=target,
+                    detail={
+                        "url": target,
+                        "would_fetch": _sub(target, MARKER),
+                        "payloads": counts,
+                        "max_requests": self.max_requests,
+                    },
+                )
+                results.append(
+                    {
+                        "target": target,
+                        "findings": [],
+                        "checks": {},
+                        "recommendations": [],
+                        "dry_run": True,
+                    }
+                )
                 continue
 
             budget = _Budget(cap=self.max_requests)
-            ctx.evidence.audit(actor=self.name, action="webverify.start",
-                               target=target,
-                               detail={"url": target,
-                                       "timeout_sec": self.timeout_sec,
-                                       "sleep_sec": self.sleep_sec,
-                                       "time_threshold": self.time_threshold,
-                                       "max_requests": self.max_requests})
+            ctx.evidence.audit(
+                actor=self.name,
+                action="webverify.start",
+                target=target,
+                detail={
+                    "url": target,
+                    "timeout_sec": self.timeout_sec,
+                    "sleep_sec": self.sleep_sec,
+                    "time_threshold": self.time_threshold,
+                    "max_requests": self.max_requests,
+                    "families": [n for n, _ in selected],
+                },
+            )
             checks: dict[str, str] = {}
             findings: list[dict[str, Any]] = []
             try:
-                for name, fn in families:
+                for name, fn in selected:
                     try:
                         status, found = fn(target, ctx, budget)
                         checks[name] = status
                         findings += found
                     except Exception as exc:
                         # One family dying must not kill the rest of the run.
-                        ctx.evidence.audit(actor=self.name,
-                                           action=f"{name}.error",
-                                           target=target,
-                                           detail={"error": str(exc)})
+                        ctx.evidence.audit(
+                            actor=self.name,
+                            action=f"{name}.error",
+                            target=target,
+                            detail={"error": str(exc)},
+                        )
                         checks[name] = "error"
                 recs = self._recommendations(findings)
-                ctx.evidence.audit(actor=self.name, action="webverify.done",
-                                   target=target,
-                                   detail={"findings": len(findings),
-                                           "checks": checks,
-                                           "requests": budget.sent})
-                results.append({"target": target, "findings": findings,
-                                "checks": checks, "recommendations": recs,
-                                "requests": budget.sent})
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="webverify.done",
+                    target=target,
+                    detail={
+                        "findings": len(findings),
+                        "checks": checks,
+                        "requests": budget.sent,
+                    },
+                )
+                results.append(
+                    {
+                        "target": target,
+                        "findings": findings,
+                        "checks": checks,
+                        "recommendations": recs,
+                        "requests": budget.sent,
+                    }
+                )
             except Exception as exc:  # no target error escapes to the caller
-                ctx.evidence.audit(actor=self.name, action="webverify.error",
-                                   target=target, detail={"error": str(exc)})
-                results.append({"target": target, "findings": findings,
-                                "checks": checks, "recommendations": [],
-                                "requests": budget.sent,
-                                "error": str(exc)})
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="webverify.error",
+                    target=target,
+                    detail={"error": str(exc)},
+                )
+                results.append(
+                    {
+                        "target": target,
+                        "findings": findings,
+                        "checks": checks,
+                        "recommendations": [],
+                        "requests": budget.sent,
+                        "error": str(exc),
+                    }
+                )
         return {"module": self.name, "results": results}
 
 

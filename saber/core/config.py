@@ -157,11 +157,14 @@ DEFAULT_CONFIG = {
         # webverify: non-destructive PoC verification (SQLi error/boolean/
         # time, reflected XSS, CMDi, LFI, open redirect) against a URL that
         # carries a PAYLOAD placeholder in one parameter value.
+        # families: pilih family yang dijalankan (kosong = semua 5):
+        # ["redirect"] = 4 request, ideal untuk uji tunggal.
         "webverify": {
             "timeout_sec": 15,
             "sleep_sec": 5,
             "time_threshold": 4.0,
             "max_requests": 0,
+            "families": [],
         },
         # wireless: read-only netsh WiFi site survey (Windows only).
         "wireless": {"timeout_sec": 25},
@@ -327,6 +330,7 @@ class GuardrailConfig:
     webverify_sleep_sec: int = 5  # time-based SQLi sleep length
     webverify_time_threshold: float = 4.0
     webverify_max_requests: int = 0  # 0 = no budget cap
+    webverify_families: list = field(default_factory=list)  # kosong = semua family
     # --- wireless (read-only netsh site survey, Windows) -------------------
     wireless_timeout_sec: int = 25
     hydra_binary: str | None = None
@@ -812,6 +816,11 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         webverify_max_requests=int(
             webverify_mod.get(
                 "max_requests", DEFAULT_CONFIG["modules"]["webverify"]["max_requests"]
+            )
+        ),
+        webverify_families=list(
+            webverify_mod.get(
+                "families", DEFAULT_CONFIG["modules"]["webverify"]["families"]
             )
         ),
         wireless_timeout_sec=int(

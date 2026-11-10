@@ -481,7 +481,11 @@ keluarga berurutan dengan baseline GET (marker `ptkprobe`):
   domain acuan `evil.example.com`
 
 `webverify_max_requests` (>0) menghentikan semuanya saat anggaran habis
-(audit `webverify.budget_exceeded`).
+(audit `webverify.budget_exceeded`). `webverify_families` memilih family
+mana yang dijalankan (list nama: `sqli`, `xss`, `cmdi`, `lfi`, `redirect`;
+kosong = semua 5). `["redirect"]` = tepat 4 request — uji open redirect
+tunggal tanpa membayar 38 request SQLi/XSS/CMDi/LFI lebih dulu; nama tak
+dikenal jadi error yang diaudit tanpa traffic.
 
 ```bash
 python -m saber scan "http://target.test/search?q=PAYLOAD" --modules webverify --dry-run
@@ -495,6 +499,7 @@ modules:
     webverify_sleep_sec: 5       # durasi sleep payload time-based
     webverify_time_threshold: 4.0
     webverify_max_requests: 0    # 0 = tanpa anggaran
+    webverify_families: []       # kosong = semua; ["redirect"] = 4 request
 ```
 
 ### `accesscontrol`

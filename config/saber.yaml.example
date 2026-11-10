@@ -238,6 +238,9 @@ modules:
     webverify_sleep_sec: 5       # time-based SQLi sleep length
     webverify_time_threshold: 4.0
     webverify_max_requests: 0    # 0 = no budget cap
+    # Pilih family yang dijalankan (kosong = semua 5). ["redirect"] = 4
+    # request: uji open redirect tanpa 38 request SQLi/XSS/CMDi/LFI dulu.
+    webverify_families: []
 
   # Passive: read-only netsh WiFi site survey (Windows only): interfaces,
   # nearby networks with security audit (OPEN/WEP flagged), saved profiles.

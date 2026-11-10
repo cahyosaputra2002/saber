@@ -30,8 +30,7 @@ FILE_URL = f"{BASE}/?file=PAYLOAD"
 BASELINE_BODY = "results for ptkprobe (baseline)"
 DEFAULT_BODY = "no results for this query"
 
-SQLI_ERROR_BODY = ("You have an error in your SQL syntax near '1'' "
-                   "at line 1")
+SQLI_ERROR_BODY = "You have an error in your SQL syntax near '1'' at line 1"
 CMDI_KEY = _sub(URL, "; echo ptk${IFS}probe")
 CMDI_EXECUTED_BODY = "output: ptk probe done"
 CMDI_RAW_BODY = "you typed: ; echo ptk${IFS}probe"
@@ -42,12 +41,13 @@ PHP_FILTER_BODY = base64.b64encode(PASSWD_BODY.encode()).decode()
 class FakeHttp:
     """Deterministic HTTP stand-in for every probe family."""
 
-    def __init__(self, pages: dict[str, tuple[int, str, dict[str, str]]]
-                 | None = None,
-                 matchers: list[tuple[str, tuple[int, str, dict[str, str]]]]
-                 | None = None,
-                 default: tuple[int, str, dict[str, str]] | None = None,
-                 delays: dict[str, float] | None = None) -> None:
+    def __init__(
+        self,
+        pages: dict[str, tuple[int, str, dict[str, str]]] | None = None,
+        matchers: list[tuple[str, tuple[int, str, dict[str, str]]]] | None = None,
+        default: tuple[int, str, dict[str, str]] | None = None,
+        delays: dict[str, float] | None = None,
+    ) -> None:
         self.pages = dict(pages or {})
         self.matchers = list(matchers or [])
         self.default = default
@@ -64,9 +64,13 @@ class FakeHttp:
                 return candidate
         return self.default
 
-    def get(self, url: str, headers: dict[str, str] | None = None,
-            timeout: float = 15.0,
-            follow_redirects: bool = True) -> HttpResponse:
+    def get(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        timeout: float = 15.0,
+        follow_redirects: bool = True,
+    ) -> HttpResponse:
         self.gets.append((url, follow_redirects))
         if self.raise_get:
             raise OSError("get exploded")
@@ -76,23 +80,26 @@ class FakeHttp:
                 break
         entry = self._entry(url)
         if entry is None:
-            return HttpResponse(status=0, url=url, body="",
-                                error="connection refused")
+            return HttpResponse(status=0, url=url, body="", error="connection refused")
         status, body, hdrs = entry
-        return HttpResponse(status=status, url=url, body=body,
-                            headers=dict(hdrs))
+        return HttpResponse(status=status, url=url, body=body, headers=dict(hdrs))
 
-    def post(self, url: str, body: Any = None,
-             headers: dict[str, str] | None = None,
-             timeout: float = 15.0,
-             follow_redirects: bool = True) -> HttpResponse:
+    def post(
+        self,
+        url: str,
+        body: Any = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = 15.0,
+        follow_redirects: bool = True,
+    ) -> HttpResponse:
         # webverify only sends GETs; the method exists so the fake satisfies
         # the HttpProvider protocol.
         return self.get(url, headers, timeout, follow_redirects)
 
 
-def _pages(**extra: tuple[int, str, dict[str, str]]
-            ) -> dict[str, tuple[int, str, dict[str, str]]]:
+def _pages(
+    **extra: tuple[int, str, dict[str, str]],
+) -> dict[str, tuple[int, str, dict[str, str]]]:
     pages: dict[str, tuple[int, str, dict[str, str]]] = {
         _sub(URL, MARKER): (200, BASELINE_BODY, {}),
     }
@@ -100,8 +107,9 @@ def _pages(**extra: tuple[int, str, dict[str, str]]
     return pages
 
 
-def _file_pages(**extra: tuple[int, str, dict[str, str]]
-                ) -> dict[str, tuple[int, str, dict[str, str]]]:
+def _file_pages(
+    **extra: tuple[int, str, dict[str, str]],
+) -> dict[str, tuple[int, str, dict[str, str]]]:
     pages: dict[str, tuple[int, str, dict[str, str]]] = {
         _sub(FILE_URL, MARKER): (200, BASELINE_BODY, {}),
     }
@@ -116,8 +124,10 @@ def _RESOLVE(host: str) -> list[str]:
 
 @pytest.fixture
 def ctx(tmp_path) -> ModuleContext:
-    scope = Scope(allow=["in-scope.test", "*.in-scope.test", "10.10.14.0/24"],
-                  deny=["10.10.14.12"])
+    scope = Scope(
+        allow=["in-scope.test", "*.in-scope.test", "10.10.14.0/24"],
+        deny=["10.10.14.12"],
+    )
     gate = ScopeGate(scope, resolver=_RESOLVE)
     store = EvidenceStore(tmp_path / "t.db")
     return ModuleContext(scope=gate, evidence=store, config=GuardrailConfig())
@@ -132,12 +142,12 @@ def _checks(out: dict[str, Any]) -> dict[str, str]:
 
 
 def _audit_actions(ctx_n: ModuleContext) -> list[str]:
-    rows = ctx_n.evidence._conn.execute("SELECT action FROM audit_log"
-                                        ).fetchall()
+    rows = ctx_n.evidence._conn.execute("SELECT action FROM audit_log").fetchall()
     return [r[0] for r in rows]
 
 
 # ---------------------------------------------------------------- dry run
+
 
 def test_dry_run_never_fetches(ctx: ModuleContext) -> None:
     """dry_run reports intent only -- not a single request goes out."""
@@ -162,12 +172,18 @@ def test_dry_run_audits_intent(ctx: ModuleContext) -> None:
     ).fetchall()
     detail = json.loads(rows[0][0])
     assert detail["would_fetch"] == f"{BASE}/?q=ptkprobe"
-    assert detail["payloads"] == {"sqli": 15, "xss": 7, "cmdi": 8,
-                                  "lfi": 8, "redirect": 4}
+    assert detail["payloads"] == {
+        "sqli": 15,
+        "xss": 7,
+        "cmdi": 8,
+        "lfi": 8,
+        "redirect": 4,
+    }
     assert detail["max_requests"] == 0
 
 
 # ---------------------------------------------------------------- scope
+
 
 def test_out_of_scope_target_is_skipped(ctx: ModuleContext) -> None:
     http = FakeHttp(_pages())
@@ -205,9 +221,12 @@ def test_target_without_scheme_is_error(ctx: ModuleContext) -> None:
 
 # ---------------------------------------------------------------- SQLi
 
+
 def test_sqli_error_based(ctx: ModuleContext) -> None:
-    http = FakeHttp(_pages(**{_sub(URL, "'"): (200, SQLI_ERROR_BODY, {})}),
-                    default=(200, DEFAULT_BODY, {}))
+    http = FakeHttp(
+        _pages(**{_sub(URL, "'"): (200, SQLI_ERROR_BODY, {})}),
+        default=(200, DEFAULT_BODY, {}),
+    )
     plugin = WebverifyPlugin(http=http)
     out = plugin.run([URL], ctx)
 
@@ -215,8 +234,10 @@ def test_sqli_error_based(ctx: ModuleContext) -> None:
     assert any("error-based SQL injection" in t for t in _titles(ctx))
     rows = ctx.evidence.findings_for(URL)
     assert rows[0]["severity"] == "high"
-    assert rows[0]["evidence"]["markers"] == ["sql syntax",
-                                              "you have an error in your sql"]
+    assert rows[0]["evidence"]["markers"] == [
+        "sql syntax",
+        "you have an error in your sql",
+    ]
     recs = out["results"][0]["recommendations"]
     assert any("parameterized" in r for r in recs)
 
@@ -224,9 +245,10 @@ def test_sqli_error_based(ctx: ModuleContext) -> None:
 def test_sqli_boolean_size_delta(ctx: ModuleContext) -> None:
     """Same status, body grows past the 50-byte heuristic: boolean signal,
     reported low and marked possible -- never an error-based confirmation."""
-    http = FakeHttp(_pages(
-        **{_sub(URL, "' OR '1'='1"): (200, "W" * 200, {})}),
-        default=(200, DEFAULT_BODY, {}))
+    http = FakeHttp(
+        _pages(**{_sub(URL, "' OR '1'='1"): (200, "W" * 200, {})}),
+        default=(200, DEFAULT_BODY, {}),
+    )
     plugin = WebverifyPlugin(http=http)
     out = plugin.run([URL], ctx)
 
@@ -240,9 +262,11 @@ def test_sqli_boolean_size_delta(ctx: ModuleContext) -> None:
 def test_sqli_time_based(ctx: ModuleContext) -> None:
     """Real (short) latency beats a small threshold: all five sleep payloads
     confirm, but the real 4.0s default would never fire on a fast fake."""
-    http = FakeHttp(_pages(), default=(200, DEFAULT_BODY, {}),
-                    delays={"SLEEP": 0.05, "WAITFOR": 0.05,
-                            "pg_sleep": 0.05})
+    http = FakeHttp(
+        _pages(),
+        default=(200, DEFAULT_BODY, {}),
+        delays={"SLEEP": 0.05, "WAITFOR": 0.05, "pg_sleep": 0.05},
+    )
     plugin = WebverifyPlugin(sleep_sec=1, time_threshold=0.02, http=http)
     out = plugin.run([URL], ctx)
 
@@ -259,9 +283,13 @@ def test_all_clean_when_parameter_is_safe(ctx: ModuleContext) -> None:
     plugin = WebverifyPlugin(http=http)
     out = plugin.run([URL], ctx)
 
-    assert _checks(out) == {"sqli": "clean", "xss": "clean",
-                            "cmdi": "clean", "lfi": "clean",
-                            "redirect": "clean"}
+    assert _checks(out) == {
+        "sqli": "clean",
+        "xss": "clean",
+        "cmdi": "clean",
+        "lfi": "clean",
+        "redirect": "clean",
+    }
     assert out["results"][0]["findings"] == []
     assert out["results"][0]["recommendations"] == []
     assert "webverify.done" in _audit_actions(ctx)
@@ -269,11 +297,14 @@ def test_all_clean_when_parameter_is_safe(ctx: ModuleContext) -> None:
 
 # ---------------------------------------------------------------- XSS
 
+
 def test_xss_unescaped_reflection(ctx: ModuleContext) -> None:
     payload = "<script>alert(1)</script>"
     marked = f"{MARKER}{payload}{MARKER}"
-    http = FakeHttp(_pages(**{_sub(URL, marked): (200, f"Value: {marked}", {})}),
-                    default=(200, DEFAULT_BODY, {}))
+    http = FakeHttp(
+        _pages(**{_sub(URL, marked): (200, f"Value: {marked}", {})}),
+        default=(200, DEFAULT_BODY, {}),
+    )
     plugin = WebverifyPlugin(http=http)
     out = plugin.run([URL], ctx)
 
@@ -282,8 +313,7 @@ def test_xss_unescaped_reflection(ctx: ModuleContext) -> None:
     rows = ctx.evidence.findings_for(URL)
     assert rows[0]["severity"] == "high"
     assert rows[0]["evidence"]["payloads"] == [payload]
-    assert any("Output-encode" in r
-               for r in out["results"][0]["recommendations"])
+    assert any("Output-encode" in r for r in out["results"][0]["recommendations"])
 
 
 def test_xss_encoded_reflection_needs_context(ctx: ModuleContext) -> None:
@@ -291,9 +321,10 @@ def test_xss_encoded_reflection_needs_context(ctx: ModuleContext) -> None:
     not a confirmation, but worth a manual context check."""
     payload = "javascript:alert(1)"
     marked = f"{MARKER}{payload}{MARKER}"
-    http = FakeHttp(_pages(**{_sub(URL, marked):
-                            (200, "Value: javascript%3Aalert%281%29", {})}),
-                    default=(200, DEFAULT_BODY, {}))
+    http = FakeHttp(
+        _pages(**{_sub(URL, marked): (200, "Value: javascript%3Aalert%281%29", {})}),
+        default=(200, DEFAULT_BODY, {}),
+    )
     plugin = WebverifyPlugin(http=http)
     out = plugin.run([URL], ctx)
 
@@ -306,9 +337,10 @@ def test_xss_encoded_reflection_needs_context(ctx: ModuleContext) -> None:
 def test_xss_no_reflection_skips_payloads(ctx: ModuleContext) -> None:
     """The baseline marker is not reflected at all: zero XSS payload requests
     are sent, because none of them could matter."""
-    http = FakeHttp(_pages(
-        **{_sub(URL, MARKER): (200, "no marker in this body", {})}),
-        default=(200, DEFAULT_BODY, {}))
+    http = FakeHttp(
+        _pages(**{_sub(URL, MARKER): (200, "no marker in this body", {})}),
+        default=(200, DEFAULT_BODY, {}),
+    )
     plugin = WebverifyPlugin(http=http)
     out = plugin.run([URL], ctx)
 
@@ -318,9 +350,12 @@ def test_xss_no_reflection_skips_payloads(ctx: ModuleContext) -> None:
 
 # ---------------------------------------------------------------- CMDi
 
+
 def test_cmdi_executed(ctx: ModuleContext) -> None:
-    http = FakeHttp(_pages(**{CMDI_KEY: (200, CMDI_EXECUTED_BODY, {})}),
-                    default=(200, DEFAULT_BODY, {}))
+    http = FakeHttp(
+        _pages(**{CMDI_KEY: (200, CMDI_EXECUTED_BODY, {})}),
+        default=(200, DEFAULT_BODY, {}),
+    )
     plugin = WebverifyPlugin(http=http)
     out = plugin.run([URL], ctx)
 
@@ -329,15 +364,15 @@ def test_cmdi_executed(ctx: ModuleContext) -> None:
     rows = ctx.evidence.findings_for(URL)
     assert rows[0]["severity"] == "critical"
     assert rows[0]["evidence"]["payloads"] == ["; echo ptk${IFS}probe"]
-    assert any("shell invocations" in r
-               for r in out["results"][0]["recommendations"])
+    assert any("shell invocations" in r for r in out["results"][0]["recommendations"])
 
 
 def test_cmdi_raw_reflection_is_not_execution(ctx: ModuleContext) -> None:
     """The literal payload spelling in the body means the app echoed the
     request back -- the shell never ran it. No finding, no crash."""
-    http = FakeHttp(_pages(**{CMDI_KEY: (200, CMDI_RAW_BODY, {})}),
-                    default=(200, DEFAULT_BODY, {}))
+    http = FakeHttp(
+        _pages(**{CMDI_KEY: (200, CMDI_RAW_BODY, {})}), default=(200, DEFAULT_BODY, {})
+    )
     plugin = WebverifyPlugin(http=http)
     out = plugin.run([URL], ctx)
 
@@ -347,29 +382,46 @@ def test_cmdi_raw_reflection_is_not_execution(ctx: ModuleContext) -> None:
 
 # ---------------------------------------------------------------- LFI
 
+
 def test_lfi_passwd_readable(ctx: ModuleContext) -> None:
-    http = FakeHttp(_file_pages(
-        **{_sub(FILE_URL, "../../../../etc/passwd", encode=False):
-           (200, PASSWD_BODY, {})}),
-        default=(200, DEFAULT_BODY, {}))
+    http = FakeHttp(
+        _file_pages(
+            **{
+                _sub(FILE_URL, "../../../../etc/passwd", encode=False): (
+                    200,
+                    PASSWD_BODY,
+                    {},
+                )
+            }
+        ),
+        default=(200, DEFAULT_BODY, {}),
+    )
     plugin = WebverifyPlugin(http=http)
     out = plugin.run([FILE_URL], ctx)
 
-    assert _checks(out) == {"sqli": "clean", "xss": "clean", "cmdi": "clean",
-                            "lfi": "read:1", "redirect": "clean"}
-    assert any("/etc/passwd (Linux) readable" in t
-               for t in _titles(ctx, FILE_URL))
+    assert _checks(out) == {
+        "sqli": "clean",
+        "xss": "clean",
+        "cmdi": "clean",
+        "lfi": "read:1",
+        "redirect": "clean",
+    }
+    assert any("/etc/passwd (Linux) readable" in t for t in _titles(ctx, FILE_URL))
     rows = ctx.evidence.findings_for(FILE_URL)
     assert rows[0]["severity"] == "high"
     assert rows[0]["evidence"]["payloads"] == ["../../../../etc/passwd"]
 
 
 def test_lfi_php_filter_wrapped(ctx: ModuleContext) -> None:
-    key = _sub(FILE_URL,
-               "php://filter/convert.base64-encode/resource=/etc/passwd",
-               encode=False)
-    http = FakeHttp(_file_pages(**{key: (200, PHP_FILTER_BODY, {})}),
-                    default=(200, DEFAULT_BODY, {}))
+    key = _sub(
+        FILE_URL,
+        "php://filter/convert.base64-encode/resource=/etc/passwd",
+        encode=False,
+    )
+    http = FakeHttp(
+        _file_pages(**{key: (200, PHP_FILTER_BODY, {})}),
+        default=(200, DEFAULT_BODY, {}),
+    )
     plugin = WebverifyPlugin(http=http)
     out = plugin.run([FILE_URL], ctx)
 
@@ -379,12 +431,15 @@ def test_lfi_php_filter_wrapped(ctx: ModuleContext) -> None:
 
 # ---------------------------------------------------------------- redirect
 
+
 def test_open_redirect_to_canary_domain(ctx: ModuleContext) -> None:
-    http = FakeHttp(_pages(),
-                    matchers=[("evil.example.com",
-                               (302, "", {"Location":
-                                          "https://evil.example.com/"}))],
-                    default=(200, DEFAULT_BODY, {}))
+    http = FakeHttp(
+        _pages(),
+        matchers=[
+            ("evil.example.com", (302, "", {"Location": "https://evil.example.com/"}))
+        ],
+        default=(200, DEFAULT_BODY, {}),
+    )
     plugin = WebverifyPlugin(http=http)
     out = plugin.run([URL], ctx)
 
@@ -396,15 +451,15 @@ def test_open_redirect_to_canary_domain(ctx: ModuleContext) -> None:
     canary = [(u, fr) for u, fr in http.gets if "evil.example.com" in u]
     assert len(canary) == 4
     assert all(not fr for _, fr in canary)
-    assert any("allowlist of hosts" in r
-               for r in out["results"][0]["recommendations"])
+    assert any("allowlist of hosts" in r for r in out["results"][0]["recommendations"])
 
 
 def test_same_host_redirect_is_not_open(ctx: ModuleContext) -> None:
-    http = FakeHttp(_pages(),
-                    matchers=[("evil.example.com",
-                               (302, "", {"Location": "/login"}))],
-                    default=(200, DEFAULT_BODY, {}))
+    http = FakeHttp(
+        _pages(),
+        matchers=[("evil.example.com", (302, "", {"Location": "/login"}))],
+        default=(200, DEFAULT_BODY, {}),
+    )
     plugin = WebverifyPlugin(http=http)
     out = plugin.run([URL], ctx)
 
@@ -413,6 +468,7 @@ def test_same_host_redirect_is_not_open(ctx: ModuleContext) -> None:
 
 
 # ------------------------------------------------------- error paths
+
 
 def test_unreachable_target(ctx: ModuleContext) -> None:
     """Empty map: every URL is a connection failure. Families that see
@@ -439,7 +495,7 @@ def test_provider_exception_is_contained(ctx: ModuleContext) -> None:
 
     checks = _checks(out)
     assert set(checks.values()) == {"unreachable"}
-    assert out["results"][0]["requests"] == 5   # one attempt per family
+    assert out["results"][0]["requests"] == 5  # one attempt per family
     assert _audit_actions(ctx).count("webverify.probe_failed") == 5
     assert "error" not in out["results"][0]
     assert "webverify.done" in _audit_actions(ctx)
@@ -459,8 +515,7 @@ def test_budget_caps_requests(ctx: ModuleContext) -> None:
     assert "webverify.budget" in _audit_actions(ctx)
 
 
-def test_family_exception_is_contained(ctx: ModuleContext,
-                                       monkeypatch) -> None:
+def test_family_exception_is_contained(ctx: ModuleContext, monkeypatch) -> None:
     """A family raising mid-run becomes a per-family error; the other
     families still complete and the target has no top-level error."""
 
@@ -482,10 +537,13 @@ def test_family_exception_is_contained(ctx: ModuleContext,
 
 
 def test_result_is_json_serializable(ctx: ModuleContext) -> None:
-    http = FakeHttp(_pages(**{_sub(URL, "'"): (200, SQLI_ERROR_BODY, {})}),
-                    default=(200, DEFAULT_BODY, {}))
-    plugin = WebverifyPlugin(sleep_sec=1, time_threshold=0.02, http=http,
-                             max_requests=3)
+    http = FakeHttp(
+        _pages(**{_sub(URL, "'"): (200, SQLI_ERROR_BODY, {})}),
+        default=(200, DEFAULT_BODY, {}),
+    )
+    plugin = WebverifyPlugin(
+        sleep_sec=1, time_threshold=0.02, http=http, max_requests=3
+    )
     out = plugin.run([URL], ctx)
 
     assert json.dumps(out)
@@ -494,6 +552,7 @@ def test_result_is_json_serializable(ctx: ModuleContext) -> None:
 
 
 # ---------------------------------------------------------------- config
+
 
 def test_prefixed_yaml_keys_accepted(tmp_path) -> None:
     """saber.yaml.example documents modules.webverify.webverify_*; load_config
@@ -508,12 +567,16 @@ def test_prefixed_yaml_keys_accepted(tmp_path) -> None:
         "    webverify_timeout_sec: 9\n"
         "    webverify_sleep_sec: 2\n"
         "    webverify_time_threshold: 1.5\n"
-        "    webverify_max_requests: 7\n", encoding="utf-8")
+        "    webverify_max_requests: 7\n"
+        '    webverify_families: ["redirect", "xss"]\n',
+        encoding="utf-8",
+    )
     cfg = load_config(prefixed)
     assert cfg.webverify_timeout_sec == 9
     assert cfg.webverify_sleep_sec == 2
     assert cfg.webverify_time_threshold == 1.5
     assert cfg.webverify_max_requests == 7
+    assert cfg.webverify_families == ["redirect", "xss"]
 
     bare = tmp_path / "bare.yaml"
     bare.write_text(
@@ -522,19 +585,22 @@ def test_prefixed_yaml_keys_accepted(tmp_path) -> None:
         "    timeout_sec: 4\n"
         "    sleep_sec: 1\n"
         "    time_threshold: 0.5\n"
-        "    max_requests: 3\n", encoding="utf-8")
+        "    max_requests: 3\n"
+        '    families: ["lfi"]\n',
+        encoding="utf-8",
+    )
     cfg = load_config(bare)
     assert cfg.webverify_timeout_sec == 4
     assert cfg.webverify_sleep_sec == 1
     assert cfg.webverify_time_threshold == 0.5
     assert cfg.webverify_max_requests == 3
+    assert cfg.webverify_families == ["lfi"]
 
     both = tmp_path / "both.yaml"
     both.write_text(
-        "modules:\n"
-        "  webverify:\n"
-        "    timeout_sec: 3\n"
-        "    webverify_timeout_sec: 9\n", encoding="utf-8")
+        "modules:\n  webverify:\n    timeout_sec: 3\n    webverify_timeout_sec: 9\n",
+        encoding="utf-8",
+    )
     assert load_config(both).webverify_timeout_sec == 3
 
 
@@ -565,9 +631,11 @@ def test_ctor_args_win_over_config(ctx: ModuleContext) -> None:
     cfg.webverify_time_threshold = 9.0
     ctx.config = cfg
 
-    http = FakeHttp(_pages(), default=(200, DEFAULT_BODY, {}),
-                    delays={"SLEEP": 0.05, "WAITFOR": 0.05,
-                            "pg_sleep": 0.05})
+    http = FakeHttp(
+        _pages(),
+        default=(200, DEFAULT_BODY, {}),
+        delays={"SLEEP": 0.05, "WAITFOR": 0.05, "pg_sleep": 0.05},
+    )
     plugin = WebverifyPlugin(sleep_sec=1, time_threshold=0.02, http=http)
     out = plugin.run([URL], ctx)
 
@@ -576,7 +644,111 @@ def test_ctor_args_win_over_config(ctx: ModuleContext) -> None:
     assert _checks(out)["sqli"] == "time:5"
 
 
+# ------------------------------------------------------- family selection
+
+
+def test_families_constructor_arg_runs_only_selected(ctx: ModuleContext) -> None:
+    """redirect-only: exactly 4 canary GETs — the other families' payloads
+    (38 requests of SQLi/XSS/CMDi/LFI noise) never touch the target."""
+    http = FakeHttp(
+        _pages(),
+        matchers=[
+            (
+                "evil.example.com",
+                (302, "", {"Location": "https://evil.example.com/"}),
+            )
+        ],
+        default=(200, DEFAULT_BODY, {}),
+    )
+    plugin = WebverifyPlugin(families=["redirect"], http=http)
+    out = plugin.run([URL], ctx)
+
+    checks = _checks(out)
+    assert list(checks) == ["redirect"]
+    assert checks["redirect"] == "redirected:4"
+    assert out["results"][0]["requests"] == 4
+    assert len(http.gets) == 4
+    rows = ctx.evidence.findings_for(URL)
+    assert rows[0]["evidence"]["family"] == "redirect.open"
+
+
+def test_families_from_config(ctx: ModuleContext) -> None:
+    cfg = GuardrailConfig()
+    cfg.webverify_families = ["redirect"]
+    ctx.config = cfg
+    http = FakeHttp(_pages(), default=(200, DEFAULT_BODY, {}))
+    plugin = WebverifyPlugin(http=http)
+    out = plugin.run([URL], ctx)
+
+    assert list(_checks(out)) == ["redirect"]
+    assert out["results"][0]["requests"] == 4
+
+
+def test_ctor_families_win_over_config(ctx: ModuleContext) -> None:
+    cfg = GuardrailConfig()
+    cfg.webverify_families = ["redirect"]
+    ctx.config = cfg
+    http = FakeHttp(_pages(), default=(200, DEFAULT_BODY, {}))
+    plugin = WebverifyPlugin(families=["lfi"], http=http)
+    out = plugin.run([URL], ctx)
+
+    assert list(_checks(out)) == ["lfi"]
+    # lfi sends its 8 payloads, no baseline, no canary redirect requests
+    assert out["results"][0]["requests"] == 8
+    assert not any("evil.example.com" in u for u, _ in http.gets)
+
+
+def test_empty_families_means_all(ctx: ModuleContext) -> None:
+    cfg = GuardrailConfig()  # default: [] → all five families
+    ctx.config = cfg
+    http = FakeHttp(_pages(), default=(200, DEFAULT_BODY, {}))
+    plugin = WebverifyPlugin(http=http)
+    out = plugin.run([URL], ctx)
+
+    assert set(_checks(out)) == {"sqli", "xss", "cmdi", "lfi", "redirect"}
+
+
+def test_unknown_family_name_is_an_error(ctx: ModuleContext) -> None:
+    """An unknown family name is a usage error: audited, reported per target,
+    and no traffic is sent."""
+    http = FakeHttp(_pages(), default=(200, DEFAULT_BODY, {}))
+    plugin = WebverifyPlugin(families=["nope"], http=http)
+    out = plugin.run([URL], ctx)
+
+    assert http.gets == []
+    assert "unknown family name" in out["results"][0]["error"]
+    assert out["results"][0]["findings"] == []
+    assert "webverify.invalid_families" in _audit_actions(ctx)
+    assert "webverify.start" not in _audit_actions(ctx)
+
+
+def test_dry_run_counts_only_selected_families(ctx: ModuleContext) -> None:
+    ctx.dry_run = True
+    http = FakeHttp()
+    plugin = WebverifyPlugin(families=["redirect", "cmdi"], http=http)
+    plugin.run([URL], ctx)
+
+    rows = ctx.evidence._conn.execute(
+        "SELECT detail FROM audit_log WHERE action='webverify.dry_run'"
+    ).fetchall()
+    assert '"redirect": 4' in rows[0][0]
+    assert '"cmdi": 8' in rows[0][0]
+    assert "sqli" not in rows[0][0]
+
+
+def test_start_audits_selected_families(ctx: ModuleContext) -> None:
+    http = FakeHttp(_pages(), default=(200, DEFAULT_BODY, {}))
+    plugin = WebverifyPlugin(families=["redirect"], http=http)
+    plugin.run([URL], ctx)
+
+    rows = ctx.evidence._conn.execute(
+        "SELECT detail FROM audit_log WHERE action='webverify.start'"
+    ).fetchall()
+    assert '"families": ["redirect"]' in rows[0][0]
+
+
 # ---------------------------------------------------------------- identity
+
 
 def test_plugin_identity() -> None:
     plugin = WebverifyPlugin()
