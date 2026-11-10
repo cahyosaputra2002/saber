@@ -144,10 +144,13 @@ modules:
   # --- Web explore (phase 5) ---------------------------------------------
   # Active: pure-python crawl of the target site. Discovers endpoints, forms,
   # leaked parameters and technology fingerprints. No binary required.
+  # delay_sec = jeda antar request (compliance: jangan hammer target yang
+  # bukan milik kita; 0 = tanpa jeda).
   webexplore:
     webexplore_max_depth: 2
     webexplore_max_pages: 50
     webexplore_timeout_sec: 15
+    webexplore_delay_sec: 1.0
 
   # --- Xray (phase 5) ----------------------------------------------------
   # Active: chaitin/xray webscan. The binary is fetched into tools/xray/.

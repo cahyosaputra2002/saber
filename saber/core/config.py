@@ -100,7 +100,14 @@ DEFAULT_CONFIG = {
             "timeout_sec": 600,
             "modes": ["dir"],
         },
-        "webexplore": {"max_depth": 2, "max_pages": 50, "timeout_sec": 15},
+        # delay_sec: jeda antar request saat crawl (compliance feature, sama
+        # seperti probe): 0 = tanpa jeda. Default 1.0 = 60 req/menit maksimum.
+        "webexplore": {
+            "max_depth": 2,
+            "max_pages": 50,
+            "timeout_sec": 15,
+            "delay_sec": 1.0,
+        },
         "xray": {"binary": None, "plugins": "", "timeout_sec": 1200},
         "ghrecon": {
             "token_env": "SABER_GITHUB_TOKEN",
@@ -277,6 +284,7 @@ class GuardrailConfig:
     webexplore_max_depth: int = 2
     webexplore_max_pages: int = 50
     webexplore_timeout_sec: int = 15
+    webexplore_delay_sec: float = 1.0  # jeda antar request crawl (0 = tanpa jeda)
     xray_binary: str | None = None
     xray_plugins: str = ""
     xray_timeout_sec: int = 1200
@@ -649,6 +657,11 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         webexplore_timeout_sec=int(
             webexplore_mod.get(
                 "timeout_sec", DEFAULT_CONFIG["modules"]["webexplore"]["timeout_sec"]
+            )
+        ),
+        webexplore_delay_sec=float(
+            webexplore_mod.get(
+                "delay_sec", DEFAULT_CONFIG["modules"]["webexplore"]["delay_sec"]
             )
         ),
         xray_binary=xray_mod.get("binary", DEFAULT_CONFIG["modules"]["xray"]["binary"]),

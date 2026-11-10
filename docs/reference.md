@@ -268,7 +268,10 @@ python -m saber scan http://10.10.14.1 --modules gobuster
 
 Crawler pure-python: BFS link, form, parameter sensitif, komentar HTML,
 robots/sitemap, fingerprint header, directory listing. Tidak butuh binary.
-Batasi dengan `webexplore_max_depth` / `webexplore_max_pages`.
+Batasi dengan `webexplore_max_depth` / `webexplore_max_pages`. Setiap request
+dijeda `webexplore_delay_sec` (default 1.0 detik — maksimum ~60 request per
+menit; 0 = tanpa jeda) sesuai kontrak compliance `probe`: crawl tidak boleh
+membebani layanan yang bukan milik kita.
 
 ```bash
 python -m saber scan 10.10.14.1 --modules webexplore
