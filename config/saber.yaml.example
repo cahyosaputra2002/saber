@@ -300,3 +300,27 @@ modules:
     rdns_burst: 250
     rdns_timeout_sec: 30
     rdns_user_agent: "saber-rdns/1.0 (+authorized-use)"
+
+  # --- CT subdomain discovery (phase 6) ----------------------------------
+  # Passive against the TARGET: queries crt.sh public CT logs, never the
+  # target itself. Target multi-label (www.wing.com) also queries its parent
+  # (%.wing.com). Suffix matching is the typosquat guard: a cert like
+  # angel--wing.com never becomes a reported target. Discovered hosts must
+  # ALSO pass the scope gate. resolve=true adds DNS resolution per host —
+  # resolver traffic, not target traffic.
+  ctlogs:
+    ctlogs_base_url: "https://crt.sh"
+    ctlogs_timeout_sec: 60
+    ctlogs_max_hosts: 2000   # cap on recorded hosts per target
+    ctlogs_resolve: true
+    ctlogs_user_agent: "saber-ctlogs/1.0 (+authorized-use)"
+
+  # --- HTTP liveness probe (phase 6) --------------------------------------
+  # Active: exactly ONE GET per target, https only, delay between hosts.
+  # First touch of a production target: status, redirect, server tech,
+  # cookie NAMES+flags (values never recorded), security headers. The delay
+  # is a compliance feature — a run must never degrade a service it does
+  # not own.
+  probe:
+    probe_timeout_sec: 15
+    probe_delay_sec: 2.0

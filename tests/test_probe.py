@@ -1,0 +1,336 @@
+"""Probe plugin tests — fully hermetic via a stub HttpProvider.
+
+No request ever leaves the process: every HTTP response is injected and the
+stub records the URLs it was handed — including that probe sends exactly ONE
+request per target, never more.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+import pytest
+
+from saber.core.config import GuardrailConfig
+from saber.core.evidence import EvidenceStore
+from saber.core.http import HttpResponse
+from saber.core.plugin import ModuleContext
+from saber.core.scope import Scope, ScopeGate
+from saber.plugins.probe import ProbePlugin, _cookie_summary
+
+
+# ---------- fakes ----------
+
+
+def stub_resolver(host: str) -> list[str]:
+    """Hermetic resolver: every *.wing.com name 'exists', nothing else."""
+    if host == "wing.com" or host.endswith(".wing.com"):
+        return ["203.0.113.7"]
+    return []
+
+
+class FakeHttp:
+    """Deterministic stand-in for RealHttp."""
+
+    def __init__(self, pages: dict[str, HttpResponse] | None = None) -> None:
+        self.pages = dict(pages or {})
+        self.calls: list[dict] = []
+
+    def get(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        timeout: float = 15.0,
+        follow_redirects: bool = True,
+    ) -> HttpResponse:
+        self.calls.append({"url": url, "timeout": timeout})
+        if url in self.pages:
+            return self.pages[url]
+        return HttpResponse(status=0, url=url, body="", error="connection refused")
+
+
+class RaisingHttp(FakeHttp):
+    """Any GET is a bug — used to prove dry_run sends nothing."""
+
+    def get(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        timeout: float = 15.0,
+        follow_redirects: bool = True,
+    ) -> HttpResponse:
+        raise AssertionError(f"unexpected http.get({url})")
+
+
+def ok_page(
+    url: str, status: int = 200, headers: dict[str, str] | None = None
+) -> HttpResponse:
+    return HttpResponse(
+        status=status, url=url, body="<html></html>", headers=headers or {}
+    )
+
+
+def make_ctx(
+    tmp_path,
+    allow: list[str],
+    dry: bool = False,
+    config: GuardrailConfig | None = None,
+    gate_resolver=stub_resolver,
+) -> ModuleContext:
+    store = EvidenceStore(tmp_path / "t.db")
+    gate = ScopeGate(Scope(allow=list(allow)), resolver=gate_resolver)
+    return ModuleContext(
+        scope=gate, evidence=store, config=config or GuardrailConfig(), dry_run=dry
+    )
+
+
+def run(plugin: ProbePlugin, ctx: ModuleContext, targets: list[str]) -> dict:
+    return plugin.run(targets, ctx)
+
+
+def audit_actions(ctx: ModuleContext) -> list[str]:
+    return [
+        a
+        for (a,) in ctx.evidence._conn.execute(  # noqa: SLF001
+            "SELECT action FROM audit_log"
+        ).fetchall()
+    ]
+
+
+# ---------- dry run ----------
+
+
+def test_dry_run_sends_nothing(tmp_path) -> None:
+    ctx = make_ctx(tmp_path, ["*.wing.com"], dry=True)
+    out = run(ProbePlugin(http=RaisingHttp()), ctx, ["www.wing.com"])
+    res = out["results"][0]
+    assert res["status"] == "dry-run"
+    assert res["url"] == "https://www.wing.com/"
+    assert res["dry_run"] is True
+    assert "probe.dry_run" in audit_actions(ctx)
+
+
+def test_dry_run_skips_out_of_scope(tmp_path) -> None:
+    ctx = make_ctx(tmp_path, ["*.wing.com"], dry=True)
+    out = run(ProbePlugin(http=RaisingHttp()), ctx, ["evil.com"])
+    assert out["results"] == []
+    assert "target.skipped" in audit_actions(ctx)
+
+
+# ---------- budget: one request per target ----------
+
+
+def test_exactly_one_request_per_target(tmp_path) -> None:
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page("https://www.wing.com/"),
+            "https://api.wing.com/": ok_page("https://api.wing.com/"),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(
+        ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com", "api.wing.com"]
+    )
+    assert [c["url"] for c in http.calls] == [
+        "https://www.wing.com/",
+        "https://api.wing.com/",
+    ]
+    assert len(out["results"]) == 2
+    assert "probe.request" in audit_actions(ctx)
+
+
+def test_expired_or_refused_status_is_a_result_not_a_crash(tmp_path) -> None:
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": HttpResponse(
+                status=403,
+                url="https://www.wing.com/",
+                body="nope",
+                headers={"server": "gws"},
+            ),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    res = out["results"][0]
+    assert res["status"] == 403
+    assert res["server"] == "gws"
+
+
+def test_down_host_records_no_finding(tmp_path) -> None:
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=FakeHttp(), delay_sec=0), ctx, ["down.wing.com"])
+    res = out["results"][0]
+    assert res["down"] is True
+    assert res["status"] == 0
+    assert ctx.evidence.all_findings() == []
+    assert "probe.down" in audit_actions(ctx)
+
+
+# ---------- evidence ----------
+
+
+def test_status_server_and_tech_recorded(tmp_path) -> None:
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page(
+                "https://www.wing.com/",
+                headers={"server": "gws", "x-guploader": "gcs"},
+            ),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    res = out["results"][0]
+    assert res["status"] == 200
+    assert res["server"] == "gws"
+    assert "google-web-server" in res["tech"]
+    assert "google-cloud-storage" in res["tech"]
+
+    findings = ctx.evidence.findings_for("www.wing.com")
+    assert len(findings) == 1
+    assert findings[0]["severity"] == "info"
+    assert findings[0]["evidence"]["requests_sent"] == 1
+
+
+def test_redirect_destination_recorded(tmp_path) -> None:
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page("https://www.wing.com/login?next=/"),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    res = out["results"][0]
+    assert res["redirected"] is True
+    assert res["final_url"] == "https://www.wing.com/login?next=/"
+
+
+def test_no_redirect_when_url_unchanged(tmp_path) -> None:
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page("https://www.wing.com/"),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    assert out["results"][0]["redirected"] is False
+
+
+def test_cookie_values_never_recorded(tmp_path) -> None:
+    """Set-Cookie values are session material. Only NAME + flags may enter
+    the evidence store — the value must not appear anywhere in it."""
+    secret = "SUPERSECRETSIDVALUE123"
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page(
+                "https://www.wing.com/",
+                headers={"set-cookie": f"SID={secret}; Secure; HttpOnly; SameSite=Lax"},
+            ),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+
+    finding = ctx.evidence.findings_for("www.wing.com")[0]
+    assert secret not in json.dumps(finding)
+    cookie = finding["evidence"]["cookies"][0]
+    assert cookie["name"] == "SID"
+    assert cookie["secure"] is True
+    assert cookie["httponly"] is True
+    assert cookie["samesite"] == "lax"
+    assert res_cookie_summary_flags() == {
+        "name": "SID",
+        "secure": True,
+        "httponly": True,
+        "samesite": "lax",
+    }
+
+
+def res_cookie_summary_flags() -> dict:
+    """Unit check helper exposed separately for the flags-only contract."""
+    return _cookie_summary("SID=abc; Secure; HttpOnly; SameSite=Lax")
+
+
+def test_cookie_without_flags_still_named(tmp_path) -> None:
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page(
+                "https://www.wing.com/", headers={"set-cookie": "prefs=dark"}
+            ),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    cookies = ctx.evidence.findings_for("www.wing.com")[0]["evidence"]["cookies"]
+    assert cookies == [
+        {"name": "prefs", "secure": False, "httponly": False, "samesite": "unset"}
+    ]
+
+
+def test_security_headers_presence_map(tmp_path) -> None:
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page(
+                "https://www.wing.com/",
+                headers={
+                    "strict-transport-security": "max-age=31536000",
+                    "x-frame-options": "SAMEORIGIN",
+                },
+            ),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    sec = out["results"][0]["security_headers"]
+    assert sec["strict-transport-security"] is True
+    assert sec["x-frame-options"] is True
+    assert sec["content-security-policy"] is False
+    assert sec["x-content-type-options"] is False
+
+
+# ---------- rate limiting ----------
+
+
+def test_delay_between_hosts_from_config(tmp_path, monkeypatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("saber.plugins.probe.time.sleep", sleeps.append)
+    pages = {
+        "https://www.wing.com/": ok_page("https://www.wing.com/"),
+        "https://api.wing.com/": ok_page("https://api.wing.com/"),
+    }
+    cfg = replace(GuardrailConfig(), probe_delay_sec=0.375)
+    ctx = make_ctx(tmp_path, ["*.wing.com"], config=cfg)
+    run(ProbePlugin(http=FakeHttp(pages)), ctx, ["www.wing.com", "api.wing.com"])
+    # one sleep BETWEEN two hosts — nothing before the first request
+    assert sleeps == [0.375]
+
+
+def test_explicit_delay_wins_over_config(tmp_path, monkeypatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("saber.plugins.probe.time.sleep", sleeps.append)
+    pages = {
+        "https://www.wing.com/": ok_page("https://www.wing.com/"),
+        "https://api.wing.com/": ok_page("https://api.wing.com/"),
+    }
+    cfg = replace(GuardrailConfig(), probe_delay_sec=0.375)
+    ctx = make_ctx(tmp_path, ["*.wing.com"], config=cfg)
+    run(
+        ProbePlugin(http=FakeHttp(pages), delay_sec=0.9),
+        ctx,
+        ["www.wing.com", "api.wing.com"],
+    )
+    assert sleeps == [0.9]
+
+
+def test_timeout_read_from_config(tmp_path) -> None:
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page("https://www.wing.com/"),
+        }
+    )
+    cfg = replace(GuardrailConfig(), probe_timeout_sec=7)
+    ctx = make_ctx(tmp_path, ["*.wing.com"], config=cfg)
+    run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    assert http.calls[0]["timeout"] == 7

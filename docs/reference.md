@@ -148,6 +148,8 @@ target, dan perintah laporan — evidence/secret tidak pernah masuk chat.
 | `burp` | active | Scan via Burp Suite Pro REST API (launch + poll + issues) | Burp Pro berjalan + API key |
 | `routeros` | active | Audit konfigurasi MikroTik RouterOS (read-only, sara-style) | akun RouterOS + `ip service` api-ssl |
 | `rdns` | passive | Reverse-DNS enrichment: hostname per IP/CIDR via ip.thc.org | tidak ada (query ke ip.thc.org) |
+| `ctlogs` | passive | Enumerasi subdomain dari Certificate Transparency (crt.sh) + suffix-filter anti-typosquat | tidak ada (query ke crt.sh) |
+| `probe` | active | First touch HTTP: **tepat 1 GET per target** — status, redirect, server tech, cookie flags, security headers | tidak ada |
 
 ### `recon`
 
@@ -676,6 +678,54 @@ Hasil: finding severity `info` per IP berisi daftar hostname + metadata
 ASN/Org. IP tanpa hostname tetap direkam (supaya operator tahu IP itu sepi),
 kecuali response error/rate-limit — itu jadi result dengan field `error`,
 bukan finding.
+
+### `ctlogs`
+
+Enumerasi subdomain dari Certificate Transparency: untuk setiap target
+domain, query `crt.sh/?q=%.domain&output=json`. Target multi-label
+(`www.wing.com`) juga menanyakan parent-nya (`%.wing.com`) — recon pasif
+ingin saudara, bukan cuma anak. **Pasif terhadap target**: semua request ke
+crt.sh, nol paket ke sistem yang diaudit.
+
+**Filter suffix adalah penjaga typosquat:** query `%.wing.com` di log CT
+juga cocok dengan sertifikat lookalike seperti `angel--wing.com`. Nama itu
+tidak berakhir dengan `.wing.com` → ditolak, tidak pernah jadi target
+terlapor. Host yang ditemukan juga harus lolos scope gate
+(audit `host.out_of_scope` kalau tidak).
+
+Config: `modules.ctlogs` — `ctlogs_timeout_sec` (60), `ctlogs_max_hosts`
+(2000, cap recorded hosts), `ctlogs_resolve` (true, resolve DNS tiap host —
+traffic resolver, bukan traffic target), `ctlogs_base_url`, `ctlogs_user_agent`.
+
+```bash
+python -m saber scan wing.com --modules ctlogs --dry-run    # lihat rencana query
+python -m saber scan wing.com --modules ctlogs              # pasif, nol traffic ke target
+```
+
+Hasil: finding severity `info` per target berisi daftar host + jumlah yang
+resolvable. crt.sh error/timeout → result `status=error`, run tetap jalan.
+
+### `probe`
+
+Sentuhan pertama yang sengaja: **tepat satu GET per target** (https only),
+delay `probe_delay_sec` antar host. Lebih ringan dari `webexplore` (crawl)
+dan jauh lebih ringan dari `nikto`/`xray` (full scanner suite) — footprint-nya
+lebih kecil dari satu page load browser. Catat: status, redirect destination,
+header `Server`, teknologi (hints murah dari header, bukan otoritatif), nama
+cookie + flag Secure/HttpOnly/SameSite (**nilai cookie tidak pernah direkam**),
+dan peta security header.
+
+Delay antar host adalah **fitur compliance, bukan keterbatasan**: sebuah run
+tidak boleh men-degrade layanan yang bukan miliknya. Saat scope file cuma
+mencantumkan domain in-scope beserta rate-limit yang disiplin, modul ini adalah
+cara paling jujur membuktikan "aku sudah perhatikan beban yang aku kasih".
+
+Config: `modules.probe` — `probe_timeout_sec` (15), `probe_delay_sec` (2.0).
+
+```bash
+python -m saber scan www.wing.com --modules probe --dry-run   # lihat rencana request
+python -m saber scan www.wing.com,api.wing.com --modules probe
+```
 
 ## Bentuk target yang diterima
 

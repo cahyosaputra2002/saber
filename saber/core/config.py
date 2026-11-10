@@ -15,7 +15,7 @@ import yaml
 DEFAULT_CONFIG = {
     "guardrails": {
         "blast_radius": {
-            "enabled": True,        # warn when leaving defaults
+            "enabled": True,  # warn when leaving defaults
             # CVE yang diizinkan untuk diuji (modul php2shell). Empty = tanpa
             # pembatasan; diisi supaya guardrail eksplisit, bukan terbuka lebar.
             "whitelisted_cves": ["CVE-2026-109618", "CVE-2026-109619"],
@@ -23,12 +23,12 @@ DEFAULT_CONFIG = {
             "session_timeout_sec": 1800,
         },
         "exploit": {
-            "require_confirm": True,    # prompt per exploit session
-            "yes_mode": False,           # auto-confirm the whole session
+            "require_confirm": True,  # prompt per exploit session
+            "yes_mode": False,  # auto-confirm the whole session
             "dry_run_default": True,
         },
         "audit_log": {
-            "enabled": True,             # evidence + audit logging (SOFT per operator)
+            "enabled": True,  # evidence + audit logging (SOFT per operator)
             "hash_artifacts": True,
         },
     },
@@ -46,46 +46,87 @@ DEFAULT_CONFIG = {
             "kev_cache_path": "data/kev_cves.json",
             "kev_refresh_enabled": False,
         },
-        "exploit": {"msfrpc_host": "127.0.0.1", "msfrpc_port": 55552,
-                    "msfrpc_ssl": True, "msfrpc_password": "msf",
-                    "exploit_specs": [], "post_commands": []},
+        "exploit": {
+            "msfrpc_host": "127.0.0.1",
+            "msfrpc_port": 55552,
+            "msfrpc_ssl": True,
+            "msfrpc_password": "msf",
+            "exploit_specs": [],
+            "post_commands": [],
+        },
         # --- notifications (plumbing, not a plugin — CLI calls it post-run) ---
         # Opt-in. Token + chat id are read from env vars at send time;
         # only the env var NAMES live here, never values.
-        "notify": {"telegram": False, "min_severity": "critical",
-                   "bot_token_env": "TELEGRAM_BOT_TOKEN",
-                   "chat_id_env": "TELEGRAM_CHAT_ID"},
+        "notify": {
+            "telegram": False,
+            "min_severity": "critical",
+            "bot_token_env": "TELEGRAM_BOT_TOKEN",
+            "chat_id_env": "TELEGRAM_CHAT_ID",
+        },
         # --- access control (IDOR / authz) ---
         # Session cookie lives in an env var: NAME here, value in the shell,
         # never in config/git. Targets are full URLs with object references.
-        "accesscontrol": {"session_cookie_env": "SABER_SESSION_COOKIE",
-                          "max_requests": 60, "tamper_neighbors": 2,
-                          "timeout_sec": 20,
-                          "admin_paths": ["/admin", "/administrator",
-                                          "/dashboard", "/manage", "/panel",
-                                          "/api/admin", "/api/v1/admin",
-                                          "/api/admin/users"]},
-
+        "accesscontrol": {
+            "session_cookie_env": "SABER_SESSION_COOKIE",
+            "max_requests": 60,
+            "tamper_neighbors": 2,
+            "timeout_sec": 20,
+            "admin_paths": [
+                "/admin",
+                "/administrator",
+                "/dashboard",
+                "/manage",
+                "/panel",
+                "/api/admin",
+                "/api/v1/admin",
+                "/api/admin/users",
+            ],
+        },
         # --- tool integrations ------------------------------------------------
         # Every tool plugin resolves its binary as:
         #   binary arg -> <TOOL>_BINARY env -> ./tools/<bundled> -> PATH.
         # `binary: null` means "auto-resolve"; set it to pin a path.
-        "nmap": {"binary": None, "extra_args": [], "timeout_sec": 900,
-                 "rate": 0},          # 0 = no --max-rate limit
+        "nmap": {
+            "binary": None,
+            "extra_args": [],
+            "timeout_sec": 900,
+            "rate": 0,
+        },  # 0 = no --max-rate limit
         "nikto": {"binary": None, "tuning": "x", "timeout_sec": 900},
-        "gobuster": {"binary": None, "wordlist": "", "threads": 10,
-                     "timeout_sec": 600, "modes": ["dir"]},
+        "gobuster": {
+            "binary": None,
+            "wordlist": "",
+            "threads": 10,
+            "timeout_sec": 600,
+            "modes": ["dir"],
+        },
         "webexplore": {"max_depth": 2, "max_pages": 50, "timeout_sec": 15},
         "xray": {"binary": None, "plugins": "", "timeout_sec": 1200},
-        "ghrecon": {"token_env": "SABER_GITHUB_TOKEN", "timeout_sec": 30,
-                    "max_pages": 5},   # NAME of the env var, never the token
-        "sqlmap": {"binary": None, "level": 1, "risk": 1,
-                   "timeout_sec": 1200, "tamper": "", "data": ""},
+        "ghrecon": {
+            "token_env": "SABER_GITHUB_TOKEN",
+            "timeout_sec": 30,
+            "max_pages": 5,
+        },  # NAME of the env var, never the token
+        "sqlmap": {
+            "binary": None,
+            "level": 1,
+            "risk": 1,
+            "timeout_sec": 1200,
+            "tamper": "",
+            "data": "",
+        },
         # php2shell: CVE-2026-109619 RCE chain (proof-of-access). force stays
         # false by default: preflight refusal is the evidence you want.
-        "php2shell": {"binary": None, "cmd": "id", "allow_cmd": [],
-                      "force": False, "timeout_sec": 600,
-                      "offsets_file": "", "profile": "", "proxy": ""},
+        "php2shell": {
+            "binary": None,
+            "cmd": "id",
+            "allow_cmd": [],
+            "force": False,
+            "timeout_sec": 600,
+            "offsets_file": "",
+            "profile": "",
+            "proxy": "",
+        },
         # php2shell-defend: passive version/SAPI audit for the php2shell CVEs
         # (read-only GET; dry_run honored). See docs/php2shell-defend/.
         "php2shell-defend": {"timeout_sec": 15},
@@ -95,47 +136,87 @@ DEFAULT_CONFIG = {
         # wpa: offline WPA/WPA2-PSK handshake crack (pure stdlib crypto:
         # PBKDF2/PRF/MIC). No monitor mode, no deauth — the operator supplies
         # the capture. Recovered PSKs are recorded as sha256-16 only.
-        "wpa": {"wordlist": "", "max_attempts": 0, "threads": 0,
-                "timeout_sec": 3600},
+        "wpa": {"wordlist": "", "max_attempts": 0, "threads": 0, "timeout_sec": 3600},
         # hashcrack: offline hash identification + dictionary attack, ZIP
         # password recovery, and an optional hashcat GPU bridge (binary
         # resolved via find_binary). Recovered secrets → sha256-16 only.
-        "hashcrack": {"wordlist": "", "max_attempts": 0, "threads": 0,
-                      "binary": None, "timeout_sec": 3600},
+        "hashcrack": {
+            "wordlist": "",
+            "max_attempts": 0,
+            "threads": 0,
+            "binary": None,
+            "timeout_sec": 3600,
+        },
         # webverify: non-destructive PoC verification (SQLi error/boolean/
         # time, reflected XSS, CMDi, LFI, open redirect) against a URL that
         # carries a PAYLOAD placeholder in one parameter value.
-        "webverify": {"timeout_sec": 15, "sleep_sec": 5,
-                      "time_threshold": 4.0, "max_requests": 0},
+        "webverify": {
+            "timeout_sec": 15,
+            "sleep_sec": 5,
+            "time_threshold": 4.0,
+            "max_requests": 0,
+        },
         # wireless: read-only netsh WiFi site survey (Windows only).
         "wireless": {"timeout_sec": 25},
-        "hydra": {"binary": None, "timeout_sec": 600, "wordlist": "",
-                  "max_attempts": 0},   # 0 = no cap beyond the wordlist
-        "capture": {"binary": None, "interface": "", "duration_sec": 60,
-                    "filter": "", "outdir": "captures"},
-        "mimikatz": {"binary": None, "mode": "msf",
-                     "commands": ["sekurlsa::logonPasswords"]},
-        "burp": {"api_url": "http://127.0.0.1:1337",
-                 "api_key_env": "SABER_BURP_API_KEY",  # env var NAME
-                 "timeout_sec": 60, "scan_timeout_sec": 1800},
-        "routeros": {"username": "admin",   # read-only account, see plugin docs
-                     "password": "",        # never echoed in logs or evidence
-                     "port": 8729,          # 8729 api-ssl | 8728 plaintext
-                     "plaintext": False,    # true → 8728, credentials in clear text
-                     "timeout_sec": 15},
+        "hydra": {
+            "binary": None,
+            "timeout_sec": 600,
+            "wordlist": "",
+            "max_attempts": 0,
+        },  # 0 = no cap beyond the wordlist
+        "capture": {
+            "binary": None,
+            "interface": "",
+            "duration_sec": 60,
+            "filter": "",
+            "outdir": "captures",
+        },
+        "mimikatz": {
+            "binary": None,
+            "mode": "msf",
+            "commands": ["sekurlsa::logonPasswords"],
+        },
+        "burp": {
+            "api_url": "http://127.0.0.1:1337",
+            "api_key_env": "SABER_BURP_API_KEY",  # env var NAME
+            "timeout_sec": 60,
+            "scan_timeout_sec": 1800,
+        },
+        "routeros": {
+            "username": "admin",  # read-only account, see plugin docs
+            "password": "",  # never echoed in logs or evidence
+            "port": 8729,  # 8729 api-ssl | 8728 plaintext
+            "plaintext": False,  # true → 8728, credentials in clear text
+            "timeout_sec": 15,
+        },
         "rdns": {
             # Passive: queries ip.thc.org, never the target. The throttle is
             # hard-coded by the upstream service (250 burst, 0.5/s sustained).
             "base_url": "https://ip.thc.org",
-            "max_results": 100,       # the `l` parameter, capped upstream
-            "max_pages": 5,           # pagination via ?p=<token>
+            "max_results": 100,  # the `l` parameter, capped upstream
+            "max_pages": 5,  # pagination via ?p=<token>
             "rate_per_sec": 0.5,
             "burst": 250,
             "timeout_sec": 30,
             "user_agent": "saber-rdns/1.0 (+authorized-use)",
         },
+        # --- ctlogs (passive CT subdomain discovery via crt.sh) --------------
+        # Requests go to crt.sh only, never the target. Discovered hosts must
+        # also pass the scope gate; suffix matching drops typosquat certs.
+        "ctlogs": {
+            "base_url": "https://crt.sh",
+            "timeout_sec": 60,
+            "max_hosts": 2000,
+            "resolve": True,
+            "user_agent": "saber-ctlogs/1.0 (+authorized-use)",
+        },
+        # --- probe (minimal HTTP liveness/fingerprint, one GET per target) --
+        # The delay between hosts is a compliance feature, not a limitation:
+        # a run must never degrade a service it does not own.
+        "probe": {"timeout_sec": 15, "delay_sec": 2.0},
     },
 }
+
 
 @dataclass
 class GuardrailConfig:
@@ -163,9 +244,18 @@ class GuardrailConfig:
     accesscontrol_max_requests: int = 60
     accesscontrol_tamper_neighbors: int = 2
     accesscontrol_timeout_sec: int = 20
-    accesscontrol_admin_paths: list = field(default_factory=lambda: [
-        "/admin", "/administrator", "/dashboard", "/manage", "/panel",
-        "/api/admin", "/api/v1/admin", "/api/admin/users"])
+    accesscontrol_admin_paths: list = field(
+        default_factory=lambda: [
+            "/admin",
+            "/administrator",
+            "/dashboard",
+            "/manage",
+            "/panel",
+            "/api/admin",
+            "/api/v1/admin",
+            "/api/admin/users",
+        ]
+    )
     llm_timeout_sec: int = 60
     llm_max_tokens: int = 2048
     exploit_specs: list = field(default_factory=list)
@@ -206,7 +296,7 @@ class GuardrailConfig:
     php2shell_force: bool = False
     php2shell_timeout_sec: int = 600
     php2shell_offsets_file: str = ""
-    php2shell_profile: str = ""     # "" = tool default (bookworm) | lab
+    php2shell_profile: str = ""  # "" = tool default (bookworm) | lab
     php2shell_proxy: str = ""
     # --- php2shell-defend (passive version/SAPI audit, read-only) ----------
     php2shell_defend_timeout_sec: int = 15
@@ -215,20 +305,20 @@ class GuardrailConfig:
     wpauth_login_probe: bool = True
     # --- wpa (offline WPA/WPA2 handshake crack, pure stdlib) --------------
     wpa_wordlist: str = ""
-    wpa_max_attempts: int = 0          # 0 = no cap beyond the wordlist
-    wpa_threads: int = 0               # 0 = auto (cpu_count - 2, min 2)
+    wpa_max_attempts: int = 0  # 0 = no cap beyond the wordlist
+    wpa_threads: int = 0  # 0 = auto (cpu_count - 2, min 2)
     wpa_timeout_sec: int = 3600
     # --- hashcrack (offline hash/ZIP dictionary attack + hashcat bridge) ---
     hashcrack_wordlist: str = ""
-    hashcrack_max_attempts: int = 0    # 0 = no cap beyond the wordlist
-    hashcrack_threads: int = 0         # 0 = auto
+    hashcrack_max_attempts: int = 0  # 0 = no cap beyond the wordlist
+    hashcrack_threads: int = 0  # 0 = auto
     hashcrack_binary: str | None = None
     hashcrack_timeout_sec: int = 3600
     # --- webverify (non-destructive PoC verification) ----------------------
     webverify_timeout_sec: int = 15
-    webverify_sleep_sec: int = 5       # time-based SQLi sleep length
+    webverify_sleep_sec: int = 5  # time-based SQLi sleep length
     webverify_time_threshold: float = 4.0
-    webverify_max_requests: int = 0    # 0 = no budget cap
+    webverify_max_requests: int = 0  # 0 = no budget cap
     # --- wireless (read-only netsh site survey, Windows) -------------------
     wireless_timeout_sec: int = 25
     hydra_binary: str | None = None
@@ -242,15 +332,17 @@ class GuardrailConfig:
     capture_outdir: str = "captures"
     mimikatz_binary: str | None = None
     mimikatz_mode: str = "msf"
-    mimikatz_commands: list = field(default_factory=lambda: ["sekurlsa::logonPasswords"])
+    mimikatz_commands: list = field(
+        default_factory=lambda: ["sekurlsa::logonPasswords"]
+    )
     burp_api_url: str = "http://127.0.0.1:1337"
     burp_api_key_env: str = "SABER_BURP_API_KEY"
     burp_timeout_sec: int = 60
     burp_scan_timeout_sec: int = 1800
     # --- RouterOS audit (sara-style, read-only) ---------------------------
     routeros_username: str = "admin"
-    routeros_password: str = ""      # login only; never logged or recorded
-    routeros_port: int = 8729        # 8729 api-ssl | 8728 plaintext
+    routeros_password: str = ""  # login only; never logged or recorded
+    routeros_port: int = 8729  # 8729 api-ssl | 8728 plaintext
     routeros_plaintext: bool = False
     routeros_timeout_sec: int = 15
     # --- CISA KEV triage enrichment (offline by default) ------------------
@@ -265,6 +357,15 @@ class GuardrailConfig:
     rdns_burst: int = 250
     rdns_timeout_sec: int = 30
     rdns_user_agent: str = "saber-rdns/1.0 (+authorized-use)"
+    # --- ctlogs (passive Certificate Transparency subdomain discovery) -----
+    ctlogs_base_url: str = "https://crt.sh"
+    ctlogs_timeout_sec: int = 60
+    ctlogs_max_hosts: int = 2000
+    ctlogs_resolve: bool = True
+    ctlogs_user_agent: str = "saber-ctlogs/1.0 (+authorized-use)"
+    # --- probe (budgeted HTTP liveness + fingerprint) ----------------------
+    probe_timeout_sec: int = 15
+    probe_delay_sec: float = 2.0
 
     def warnings(self) -> list[str]:
         """Soft warnings shown at startup. Empty when all defaults are kept."""
@@ -305,13 +406,16 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     for mod_name, mod_cfg in list(mods.items()):
         if not isinstance(mod_cfg, dict):
             continue
-        prefixed = {k: v for k, v in mod_cfg.items()
-                    if isinstance(k, str) and k.startswith(f"{mod_name}_")}
+        prefixed = {
+            k: v
+            for k, v in mod_cfg.items()
+            if isinstance(k, str) and k.startswith(f"{mod_name}_")
+        }
         if not prefixed:
             continue
         merged = dict(mod_cfg)
         for pk, v in prefixed.items():
-            merged.setdefault(pk[len(mod_name) + 1:], v)
+            merged.setdefault(pk[len(mod_name) + 1 :], v)
         mods[mod_name] = merged
     triage_mod = mods.get("triage") or {}
     notify_mod = mods.get("notify") or {}
@@ -337,118 +441,498 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     burp_mod = mods.get("burp") or {}
     routeros_mod = mods.get("routeros") or {}
     rdns_mod = mods.get("rdns") or {}
+    ctlogs_mod = mods.get("ctlogs") or {}
+    probe_mod = mods.get("probe") or {}
 
     return GuardrailConfig(
-        enabled=bool(br.get("enabled", DEFAULT_CONFIG["guardrails"]["blast_radius"]["enabled"])),
-        whitelisted_cves=list(br.get("whitelisted_cves", DEFAULT_CONFIG["guardrails"]["blast_radius"]["whitelisted_cves"])),
-        max_sessions=int(br.get("max_sessions", DEFAULT_CONFIG["guardrails"]["blast_radius"]["max_sessions"])),
-        session_timeout_sec=int(br.get("session_timeout_sec", DEFAULT_CONFIG["guardrails"]["blast_radius"]["session_timeout_sec"])),
-        require_confirm=bool(ex.get("require_confirm", DEFAULT_CONFIG["guardrails"]["exploit"]["require_confirm"])),
-        yes_mode=bool(ex.get("yes_mode", DEFAULT_CONFIG["guardrails"]["exploit"]["yes_mode"])),
-        dry_run_default=bool(ex.get("dry_run_default", DEFAULT_CONFIG["guardrails"]["exploit"]["dry_run_default"])),
-        audit_enabled=bool(al.get("enabled", DEFAULT_CONFIG["guardrails"]["audit_log"]["enabled"])),
-        hash_artifacts=bool(al.get("hash_artifacts", DEFAULT_CONFIG["guardrails"]["audit_log"]["hash_artifacts"])),
-        llm_base_url=str(triage_mod.get("llm_base_url", DEFAULT_CONFIG["modules"]["triage"]["llm_base_url"])),
-        llm_model=str(triage_mod.get("llm_model", DEFAULT_CONFIG["modules"]["triage"]["llm_model"])),
-        llm_api_key_env=str(triage_mod.get("llm_api_key_env", DEFAULT_CONFIG["modules"]["triage"]["llm_api_key_env"])),
-        llm_timeout_sec=int(triage_mod.get("llm_timeout_sec", DEFAULT_CONFIG["modules"]["triage"]["llm_timeout_sec"])),
-        llm_max_tokens=int(triage_mod.get("llm_max_tokens", DEFAULT_CONFIG["modules"]["triage"]["llm_max_tokens"])),
-        notify_telegram=bool(notify_mod.get("telegram", DEFAULT_CONFIG["modules"]["notify"]["telegram"])),
-        notify_min_severity=str(notify_mod.get("min_severity", DEFAULT_CONFIG["modules"]["notify"]["min_severity"])),
-        notify_bot_token_env=str(notify_mod.get("bot_token_env", DEFAULT_CONFIG["modules"]["notify"]["bot_token_env"])),
-        notify_chat_id_env=str(notify_mod.get("chat_id_env", DEFAULT_CONFIG["modules"]["notify"]["chat_id_env"])),
-        accesscontrol_session_cookie_env=str(accesscontrol_mod.get("session_cookie_env", DEFAULT_CONFIG["modules"]["accesscontrol"]["session_cookie_env"])),
-        accesscontrol_max_requests=int(accesscontrol_mod.get("max_requests", DEFAULT_CONFIG["modules"]["accesscontrol"]["max_requests"])),
-        accesscontrol_tamper_neighbors=int(accesscontrol_mod.get("tamper_neighbors", DEFAULT_CONFIG["modules"]["accesscontrol"]["tamper_neighbors"])),
-        accesscontrol_timeout_sec=int(accesscontrol_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["accesscontrol"]["timeout_sec"])),
-        accesscontrol_admin_paths=list(accesscontrol_mod.get("admin_paths", DEFAULT_CONFIG["modules"]["accesscontrol"]["admin_paths"])),
-        msfrpc_host=str(exploit_mod.get("msfrpc_host", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_host"])),
-        msfrpc_port=int(exploit_mod.get("msfrpc_port", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_port"])),
-        msfrpc_ssl=bool(exploit_mod.get("msfrpc_ssl", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_ssl"])),
-        msfrpc_password=str(exploit_mod.get("msfrpc_password", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_password"])),
-        exploit_specs=list(exploit_mod.get("exploit_specs", DEFAULT_CONFIG["modules"]["exploit"]["exploit_specs"])),
-        post_commands=list(exploit_mod.get("post_commands", DEFAULT_CONFIG["modules"]["exploit"]["post_commands"])),
+        enabled=bool(
+            br.get("enabled", DEFAULT_CONFIG["guardrails"]["blast_radius"]["enabled"])
+        ),
+        whitelisted_cves=list(
+            br.get(
+                "whitelisted_cves",
+                DEFAULT_CONFIG["guardrails"]["blast_radius"]["whitelisted_cves"],
+            )
+        ),
+        max_sessions=int(
+            br.get(
+                "max_sessions",
+                DEFAULT_CONFIG["guardrails"]["blast_radius"]["max_sessions"],
+            )
+        ),
+        session_timeout_sec=int(
+            br.get(
+                "session_timeout_sec",
+                DEFAULT_CONFIG["guardrails"]["blast_radius"]["session_timeout_sec"],
+            )
+        ),
+        require_confirm=bool(
+            ex.get(
+                "require_confirm",
+                DEFAULT_CONFIG["guardrails"]["exploit"]["require_confirm"],
+            )
+        ),
+        yes_mode=bool(
+            ex.get("yes_mode", DEFAULT_CONFIG["guardrails"]["exploit"]["yes_mode"])
+        ),
+        dry_run_default=bool(
+            ex.get(
+                "dry_run_default",
+                DEFAULT_CONFIG["guardrails"]["exploit"]["dry_run_default"],
+            )
+        ),
+        audit_enabled=bool(
+            al.get("enabled", DEFAULT_CONFIG["guardrails"]["audit_log"]["enabled"])
+        ),
+        hash_artifacts=bool(
+            al.get(
+                "hash_artifacts",
+                DEFAULT_CONFIG["guardrails"]["audit_log"]["hash_artifacts"],
+            )
+        ),
+        llm_base_url=str(
+            triage_mod.get(
+                "llm_base_url", DEFAULT_CONFIG["modules"]["triage"]["llm_base_url"]
+            )
+        ),
+        llm_model=str(
+            triage_mod.get(
+                "llm_model", DEFAULT_CONFIG["modules"]["triage"]["llm_model"]
+            )
+        ),
+        llm_api_key_env=str(
+            triage_mod.get(
+                "llm_api_key_env",
+                DEFAULT_CONFIG["modules"]["triage"]["llm_api_key_env"],
+            )
+        ),
+        llm_timeout_sec=int(
+            triage_mod.get(
+                "llm_timeout_sec",
+                DEFAULT_CONFIG["modules"]["triage"]["llm_timeout_sec"],
+            )
+        ),
+        llm_max_tokens=int(
+            triage_mod.get(
+                "llm_max_tokens", DEFAULT_CONFIG["modules"]["triage"]["llm_max_tokens"]
+            )
+        ),
+        notify_telegram=bool(
+            notify_mod.get("telegram", DEFAULT_CONFIG["modules"]["notify"]["telegram"])
+        ),
+        notify_min_severity=str(
+            notify_mod.get(
+                "min_severity", DEFAULT_CONFIG["modules"]["notify"]["min_severity"]
+            )
+        ),
+        notify_bot_token_env=str(
+            notify_mod.get(
+                "bot_token_env", DEFAULT_CONFIG["modules"]["notify"]["bot_token_env"]
+            )
+        ),
+        notify_chat_id_env=str(
+            notify_mod.get(
+                "chat_id_env", DEFAULT_CONFIG["modules"]["notify"]["chat_id_env"]
+            )
+        ),
+        accesscontrol_session_cookie_env=str(
+            accesscontrol_mod.get(
+                "session_cookie_env",
+                DEFAULT_CONFIG["modules"]["accesscontrol"]["session_cookie_env"],
+            )
+        ),
+        accesscontrol_max_requests=int(
+            accesscontrol_mod.get(
+                "max_requests",
+                DEFAULT_CONFIG["modules"]["accesscontrol"]["max_requests"],
+            )
+        ),
+        accesscontrol_tamper_neighbors=int(
+            accesscontrol_mod.get(
+                "tamper_neighbors",
+                DEFAULT_CONFIG["modules"]["accesscontrol"]["tamper_neighbors"],
+            )
+        ),
+        accesscontrol_timeout_sec=int(
+            accesscontrol_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["accesscontrol"]["timeout_sec"]
+            )
+        ),
+        accesscontrol_admin_paths=list(
+            accesscontrol_mod.get(
+                "admin_paths", DEFAULT_CONFIG["modules"]["accesscontrol"]["admin_paths"]
+            )
+        ),
+        msfrpc_host=str(
+            exploit_mod.get(
+                "msfrpc_host", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_host"]
+            )
+        ),
+        msfrpc_port=int(
+            exploit_mod.get(
+                "msfrpc_port", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_port"]
+            )
+        ),
+        msfrpc_ssl=bool(
+            exploit_mod.get(
+                "msfrpc_ssl", DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_ssl"]
+            )
+        ),
+        msfrpc_password=str(
+            exploit_mod.get(
+                "msfrpc_password",
+                DEFAULT_CONFIG["modules"]["exploit"]["msfrpc_password"],
+            )
+        ),
+        exploit_specs=list(
+            exploit_mod.get(
+                "exploit_specs", DEFAULT_CONFIG["modules"]["exploit"]["exploit_specs"]
+            )
+        ),
+        post_commands=list(
+            exploit_mod.get(
+                "post_commands", DEFAULT_CONFIG["modules"]["exploit"]["post_commands"]
+            )
+        ),
         nmap_binary=nmap_mod.get("binary", DEFAULT_CONFIG["modules"]["nmap"]["binary"]),
-        nmap_extra_args=list(nmap_mod.get("extra_args", DEFAULT_CONFIG["modules"]["nmap"]["extra_args"])),
-        nmap_timeout_sec=int(nmap_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["nmap"]["timeout_sec"])),
+        nmap_extra_args=list(
+            nmap_mod.get("extra_args", DEFAULT_CONFIG["modules"]["nmap"]["extra_args"])
+        ),
+        nmap_timeout_sec=int(
+            nmap_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["nmap"]["timeout_sec"]
+            )
+        ),
         nmap_rate=int(nmap_mod.get("rate", DEFAULT_CONFIG["modules"]["nmap"]["rate"])),
-        nikto_binary=nikto_mod.get("binary", DEFAULT_CONFIG["modules"]["nikto"]["binary"]),
-        nikto_tuning=str(nikto_mod.get("tuning", DEFAULT_CONFIG["modules"]["nikto"]["tuning"])),
-        nikto_timeout_sec=int(nikto_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["nikto"]["timeout_sec"])),
-        gobuster_binary=gobuster_mod.get("binary", DEFAULT_CONFIG["modules"]["gobuster"]["binary"]),
-        gobuster_wordlist=str(gobuster_mod.get("wordlist", DEFAULT_CONFIG["modules"]["gobuster"]["wordlist"])),
-        gobuster_threads=int(gobuster_mod.get("threads", DEFAULT_CONFIG["modules"]["gobuster"]["threads"])),
-        gobuster_timeout_sec=int(gobuster_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["gobuster"]["timeout_sec"])),
-        gobuster_modes=list(gobuster_mod.get("modes", DEFAULT_CONFIG["modules"]["gobuster"]["modes"])),
-        webexplore_max_depth=int(webexplore_mod.get("max_depth", DEFAULT_CONFIG["modules"]["webexplore"]["max_depth"])),
-        webexplore_max_pages=int(webexplore_mod.get("max_pages", DEFAULT_CONFIG["modules"]["webexplore"]["max_pages"])),
-        webexplore_timeout_sec=int(webexplore_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["webexplore"]["timeout_sec"])),
+        nikto_binary=nikto_mod.get(
+            "binary", DEFAULT_CONFIG["modules"]["nikto"]["binary"]
+        ),
+        nikto_tuning=str(
+            nikto_mod.get("tuning", DEFAULT_CONFIG["modules"]["nikto"]["tuning"])
+        ),
+        nikto_timeout_sec=int(
+            nikto_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["nikto"]["timeout_sec"]
+            )
+        ),
+        gobuster_binary=gobuster_mod.get(
+            "binary", DEFAULT_CONFIG["modules"]["gobuster"]["binary"]
+        ),
+        gobuster_wordlist=str(
+            gobuster_mod.get(
+                "wordlist", DEFAULT_CONFIG["modules"]["gobuster"]["wordlist"]
+            )
+        ),
+        gobuster_threads=int(
+            gobuster_mod.get(
+                "threads", DEFAULT_CONFIG["modules"]["gobuster"]["threads"]
+            )
+        ),
+        gobuster_timeout_sec=int(
+            gobuster_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["gobuster"]["timeout_sec"]
+            )
+        ),
+        gobuster_modes=list(
+            gobuster_mod.get("modes", DEFAULT_CONFIG["modules"]["gobuster"]["modes"])
+        ),
+        webexplore_max_depth=int(
+            webexplore_mod.get(
+                "max_depth", DEFAULT_CONFIG["modules"]["webexplore"]["max_depth"]
+            )
+        ),
+        webexplore_max_pages=int(
+            webexplore_mod.get(
+                "max_pages", DEFAULT_CONFIG["modules"]["webexplore"]["max_pages"]
+            )
+        ),
+        webexplore_timeout_sec=int(
+            webexplore_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["webexplore"]["timeout_sec"]
+            )
+        ),
         xray_binary=xray_mod.get("binary", DEFAULT_CONFIG["modules"]["xray"]["binary"]),
-        xray_plugins=str(xray_mod.get("plugins", DEFAULT_CONFIG["modules"]["xray"]["plugins"])),
-        xray_timeout_sec=int(xray_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["xray"]["timeout_sec"])),
-        ghrecon_token_env=str(ghrecon_mod.get("token_env", DEFAULT_CONFIG["modules"]["ghrecon"]["token_env"])),
-        ghrecon_timeout_sec=int(ghrecon_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["ghrecon"]["timeout_sec"])),
-        ghrecon_max_pages=int(ghrecon_mod.get("max_pages", DEFAULT_CONFIG["modules"]["ghrecon"]["max_pages"])),
-        sqlmap_binary=sqlmap_mod.get("binary", DEFAULT_CONFIG["modules"]["sqlmap"]["binary"]),
-        sqlmap_level=int(sqlmap_mod.get("level", DEFAULT_CONFIG["modules"]["sqlmap"]["level"])),
-        sqlmap_risk=int(sqlmap_mod.get("risk", DEFAULT_CONFIG["modules"]["sqlmap"]["risk"])),
-        sqlmap_timeout_sec=int(sqlmap_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["sqlmap"]["timeout_sec"])),
-        sqlmap_tamper=str(sqlmap_mod.get("tamper", DEFAULT_CONFIG["modules"]["sqlmap"]["tamper"])),
-        sqlmap_data=str(sqlmap_mod.get("data", DEFAULT_CONFIG["modules"]["sqlmap"]["data"])),
-        php2shell_binary=php2shell_mod.get("binary", DEFAULT_CONFIG["modules"]["php2shell"]["binary"]),
-        php2shell_cmd=str(php2shell_mod.get("cmd", DEFAULT_CONFIG["modules"]["php2shell"]["cmd"])),
-        php2shell_allow_cmd=list(php2shell_mod.get("allow_cmd", DEFAULT_CONFIG["modules"]["php2shell"]["allow_cmd"])),
-        php2shell_force=bool(php2shell_mod.get("force", DEFAULT_CONFIG["modules"]["php2shell"]["force"])),
-        php2shell_timeout_sec=int(php2shell_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["php2shell"]["timeout_sec"])),
-        php2shell_offsets_file=str(php2shell_mod.get("offsets_file", DEFAULT_CONFIG["modules"]["php2shell"]["offsets_file"])),
-        php2shell_profile=str(php2shell_mod.get("profile", DEFAULT_CONFIG["modules"]["php2shell"]["profile"])),
-        php2shell_proxy=str(php2shell_mod.get("proxy", DEFAULT_CONFIG["modules"]["php2shell"]["proxy"])),
-        php2shell_defend_timeout_sec=int(php2shell_defend_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["php2shell-defend"]["timeout_sec"])),
-        wpauth_timeout_sec=int(wpauth_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["wpauth"]["timeout_sec"])),
-        wpauth_login_probe=bool(wpauth_mod.get("login_probe", DEFAULT_CONFIG["modules"]["wpauth"]["login_probe"])),
-        wpa_wordlist=str(wpa_mod.get("wordlist", DEFAULT_CONFIG["modules"]["wpa"]["wordlist"])),
-        wpa_max_attempts=int(wpa_mod.get("max_attempts", DEFAULT_CONFIG["modules"]["wpa"]["max_attempts"])),
-        wpa_threads=int(wpa_mod.get("threads", DEFAULT_CONFIG["modules"]["wpa"]["threads"])),
-        wpa_timeout_sec=int(wpa_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["wpa"]["timeout_sec"])),
-        hashcrack_wordlist=str(hashcrack_mod.get("wordlist", DEFAULT_CONFIG["modules"]["hashcrack"]["wordlist"])),
-        hashcrack_max_attempts=int(hashcrack_mod.get("max_attempts", DEFAULT_CONFIG["modules"]["hashcrack"]["max_attempts"])),
-        hashcrack_threads=int(hashcrack_mod.get("threads", DEFAULT_CONFIG["modules"]["hashcrack"]["threads"])),
-        hashcrack_binary=hashcrack_mod.get("binary", DEFAULT_CONFIG["modules"]["hashcrack"]["binary"]),
-        hashcrack_timeout_sec=int(hashcrack_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["hashcrack"]["timeout_sec"])),
-        webverify_timeout_sec=int(webverify_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["webverify"]["timeout_sec"])),
-        webverify_sleep_sec=int(webverify_mod.get("sleep_sec", DEFAULT_CONFIG["modules"]["webverify"]["sleep_sec"])),
-        webverify_time_threshold=float(webverify_mod.get("time_threshold", DEFAULT_CONFIG["modules"]["webverify"]["time_threshold"])),
-        webverify_max_requests=int(webverify_mod.get("max_requests", DEFAULT_CONFIG["modules"]["webverify"]["max_requests"])),
-        wireless_timeout_sec=int(wireless_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["wireless"]["timeout_sec"])),
-        hydra_binary=hydra_mod.get("binary", DEFAULT_CONFIG["modules"]["hydra"]["binary"]),
-        hydra_timeout_sec=int(hydra_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["hydra"]["timeout_sec"])),
-        hydra_wordlist=str(hydra_mod.get("wordlist", DEFAULT_CONFIG["modules"]["hydra"]["wordlist"])),
-        hydra_max_attempts=int(hydra_mod.get("max_attempts", DEFAULT_CONFIG["modules"]["hydra"]["max_attempts"])),
-        capture_binary=capture_mod.get("binary", DEFAULT_CONFIG["modules"]["capture"]["binary"]),
-        capture_interface=str(capture_mod.get("interface", DEFAULT_CONFIG["modules"]["capture"]["interface"])),
-        capture_duration_sec=int(capture_mod.get("duration_sec", DEFAULT_CONFIG["modules"]["capture"]["duration_sec"])),
-        capture_filter=str(capture_mod.get("filter", DEFAULT_CONFIG["modules"]["capture"]["filter"])),
-        capture_outdir=str(capture_mod.get("outdir", DEFAULT_CONFIG["modules"]["capture"]["outdir"])),
-        mimikatz_binary=mimikatz_mod.get("binary", DEFAULT_CONFIG["modules"]["mimikatz"]["binary"]),
-        mimikatz_mode=str(mimikatz_mod.get("mode", DEFAULT_CONFIG["modules"]["mimikatz"]["mode"])),
-        mimikatz_commands=list(mimikatz_mod.get("commands", DEFAULT_CONFIG["modules"]["mimikatz"]["commands"])),
-        burp_api_url=str(burp_mod.get("api_url", DEFAULT_CONFIG["modules"]["burp"]["api_url"])),
-        burp_api_key_env=str(burp_mod.get("api_key_env", DEFAULT_CONFIG["modules"]["burp"]["api_key_env"])),
-        burp_timeout_sec=int(burp_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["burp"]["timeout_sec"])),
-        burp_scan_timeout_sec=int(burp_mod.get("scan_timeout_sec", DEFAULT_CONFIG["modules"]["burp"]["scan_timeout_sec"])),
-        routeros_username=str(routeros_mod.get("username", DEFAULT_CONFIG["modules"]["routeros"]["username"])),
-        routeros_password=str(routeros_mod.get("password", DEFAULT_CONFIG["modules"]["routeros"]["password"])),
-        routeros_port=int(routeros_mod.get("port", DEFAULT_CONFIG["modules"]["routeros"]["port"])),
-        routeros_plaintext=bool(routeros_mod.get("plaintext", DEFAULT_CONFIG["modules"]["routeros"]["plaintext"])),
-        routeros_timeout_sec=int(routeros_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["routeros"]["timeout_sec"])),
-        kev_url=str(triage_mod.get("kev_url", DEFAULT_CONFIG["modules"]["triage"]["kev_url"])),
-        kev_cache_path=str(triage_mod.get("kev_cache_path", DEFAULT_CONFIG["modules"]["triage"]["kev_cache_path"])),
-        kev_refresh_enabled=bool(triage_mod.get("kev_refresh_enabled", DEFAULT_CONFIG["modules"]["triage"]["kev_refresh_enabled"])),
-        rdns_base_url=str(rdns_mod.get("base_url", DEFAULT_CONFIG["modules"]["rdns"]["base_url"])),
-        rdns_max_results=int(rdns_mod.get("max_results", DEFAULT_CONFIG["modules"]["rdns"]["max_results"])),
-        rdns_max_pages=int(rdns_mod.get("max_pages", DEFAULT_CONFIG["modules"]["rdns"]["max_pages"])),
-        rdns_rate_per_sec=float(rdns_mod.get("rate_per_sec", DEFAULT_CONFIG["modules"]["rdns"]["rate_per_sec"])),
-        rdns_burst=int(rdns_mod.get("burst", DEFAULT_CONFIG["modules"]["rdns"]["burst"])),
-        rdns_timeout_sec=int(rdns_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["rdns"]["timeout_sec"])),
-        rdns_user_agent=str(rdns_mod.get("user_agent", DEFAULT_CONFIG["modules"]["rdns"]["user_agent"])),
+        xray_plugins=str(
+            xray_mod.get("plugins", DEFAULT_CONFIG["modules"]["xray"]["plugins"])
+        ),
+        xray_timeout_sec=int(
+            xray_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["xray"]["timeout_sec"]
+            )
+        ),
+        ghrecon_token_env=str(
+            ghrecon_mod.get(
+                "token_env", DEFAULT_CONFIG["modules"]["ghrecon"]["token_env"]
+            )
+        ),
+        ghrecon_timeout_sec=int(
+            ghrecon_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["ghrecon"]["timeout_sec"]
+            )
+        ),
+        ghrecon_max_pages=int(
+            ghrecon_mod.get(
+                "max_pages", DEFAULT_CONFIG["modules"]["ghrecon"]["max_pages"]
+            )
+        ),
+        sqlmap_binary=sqlmap_mod.get(
+            "binary", DEFAULT_CONFIG["modules"]["sqlmap"]["binary"]
+        ),
+        sqlmap_level=int(
+            sqlmap_mod.get("level", DEFAULT_CONFIG["modules"]["sqlmap"]["level"])
+        ),
+        sqlmap_risk=int(
+            sqlmap_mod.get("risk", DEFAULT_CONFIG["modules"]["sqlmap"]["risk"])
+        ),
+        sqlmap_timeout_sec=int(
+            sqlmap_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["sqlmap"]["timeout_sec"]
+            )
+        ),
+        sqlmap_tamper=str(
+            sqlmap_mod.get("tamper", DEFAULT_CONFIG["modules"]["sqlmap"]["tamper"])
+        ),
+        sqlmap_data=str(
+            sqlmap_mod.get("data", DEFAULT_CONFIG["modules"]["sqlmap"]["data"])
+        ),
+        php2shell_binary=php2shell_mod.get(
+            "binary", DEFAULT_CONFIG["modules"]["php2shell"]["binary"]
+        ),
+        php2shell_cmd=str(
+            php2shell_mod.get("cmd", DEFAULT_CONFIG["modules"]["php2shell"]["cmd"])
+        ),
+        php2shell_allow_cmd=list(
+            php2shell_mod.get(
+                "allow_cmd", DEFAULT_CONFIG["modules"]["php2shell"]["allow_cmd"]
+            )
+        ),
+        php2shell_force=bool(
+            php2shell_mod.get("force", DEFAULT_CONFIG["modules"]["php2shell"]["force"])
+        ),
+        php2shell_timeout_sec=int(
+            php2shell_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["php2shell"]["timeout_sec"]
+            )
+        ),
+        php2shell_offsets_file=str(
+            php2shell_mod.get(
+                "offsets_file", DEFAULT_CONFIG["modules"]["php2shell"]["offsets_file"]
+            )
+        ),
+        php2shell_profile=str(
+            php2shell_mod.get(
+                "profile", DEFAULT_CONFIG["modules"]["php2shell"]["profile"]
+            )
+        ),
+        php2shell_proxy=str(
+            php2shell_mod.get("proxy", DEFAULT_CONFIG["modules"]["php2shell"]["proxy"])
+        ),
+        php2shell_defend_timeout_sec=int(
+            php2shell_defend_mod.get(
+                "timeout_sec",
+                DEFAULT_CONFIG["modules"]["php2shell-defend"]["timeout_sec"],
+            )
+        ),
+        wpauth_timeout_sec=int(
+            wpauth_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["wpauth"]["timeout_sec"]
+            )
+        ),
+        wpauth_login_probe=bool(
+            wpauth_mod.get(
+                "login_probe", DEFAULT_CONFIG["modules"]["wpauth"]["login_probe"]
+            )
+        ),
+        wpa_wordlist=str(
+            wpa_mod.get("wordlist", DEFAULT_CONFIG["modules"]["wpa"]["wordlist"])
+        ),
+        wpa_max_attempts=int(
+            wpa_mod.get(
+                "max_attempts", DEFAULT_CONFIG["modules"]["wpa"]["max_attempts"]
+            )
+        ),
+        wpa_threads=int(
+            wpa_mod.get("threads", DEFAULT_CONFIG["modules"]["wpa"]["threads"])
+        ),
+        wpa_timeout_sec=int(
+            wpa_mod.get("timeout_sec", DEFAULT_CONFIG["modules"]["wpa"]["timeout_sec"])
+        ),
+        hashcrack_wordlist=str(
+            hashcrack_mod.get(
+                "wordlist", DEFAULT_CONFIG["modules"]["hashcrack"]["wordlist"]
+            )
+        ),
+        hashcrack_max_attempts=int(
+            hashcrack_mod.get(
+                "max_attempts", DEFAULT_CONFIG["modules"]["hashcrack"]["max_attempts"]
+            )
+        ),
+        hashcrack_threads=int(
+            hashcrack_mod.get(
+                "threads", DEFAULT_CONFIG["modules"]["hashcrack"]["threads"]
+            )
+        ),
+        hashcrack_binary=hashcrack_mod.get(
+            "binary", DEFAULT_CONFIG["modules"]["hashcrack"]["binary"]
+        ),
+        hashcrack_timeout_sec=int(
+            hashcrack_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["hashcrack"]["timeout_sec"]
+            )
+        ),
+        webverify_timeout_sec=int(
+            webverify_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["webverify"]["timeout_sec"]
+            )
+        ),
+        webverify_sleep_sec=int(
+            webverify_mod.get(
+                "sleep_sec", DEFAULT_CONFIG["modules"]["webverify"]["sleep_sec"]
+            )
+        ),
+        webverify_time_threshold=float(
+            webverify_mod.get(
+                "time_threshold",
+                DEFAULT_CONFIG["modules"]["webverify"]["time_threshold"],
+            )
+        ),
+        webverify_max_requests=int(
+            webverify_mod.get(
+                "max_requests", DEFAULT_CONFIG["modules"]["webverify"]["max_requests"]
+            )
+        ),
+        wireless_timeout_sec=int(
+            wireless_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["wireless"]["timeout_sec"]
+            )
+        ),
+        hydra_binary=hydra_mod.get(
+            "binary", DEFAULT_CONFIG["modules"]["hydra"]["binary"]
+        ),
+        hydra_timeout_sec=int(
+            hydra_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["hydra"]["timeout_sec"]
+            )
+        ),
+        hydra_wordlist=str(
+            hydra_mod.get("wordlist", DEFAULT_CONFIG["modules"]["hydra"]["wordlist"])
+        ),
+        hydra_max_attempts=int(
+            hydra_mod.get(
+                "max_attempts", DEFAULT_CONFIG["modules"]["hydra"]["max_attempts"]
+            )
+        ),
+        capture_binary=capture_mod.get(
+            "binary", DEFAULT_CONFIG["modules"]["capture"]["binary"]
+        ),
+        capture_interface=str(
+            capture_mod.get(
+                "interface", DEFAULT_CONFIG["modules"]["capture"]["interface"]
+            )
+        ),
+        capture_duration_sec=int(
+            capture_mod.get(
+                "duration_sec", DEFAULT_CONFIG["modules"]["capture"]["duration_sec"]
+            )
+        ),
+        capture_filter=str(
+            capture_mod.get("filter", DEFAULT_CONFIG["modules"]["capture"]["filter"])
+        ),
+        capture_outdir=str(
+            capture_mod.get("outdir", DEFAULT_CONFIG["modules"]["capture"]["outdir"])
+        ),
+        mimikatz_binary=mimikatz_mod.get(
+            "binary", DEFAULT_CONFIG["modules"]["mimikatz"]["binary"]
+        ),
+        mimikatz_mode=str(
+            mimikatz_mod.get("mode", DEFAULT_CONFIG["modules"]["mimikatz"]["mode"])
+        ),
+        mimikatz_commands=list(
+            mimikatz_mod.get(
+                "commands", DEFAULT_CONFIG["modules"]["mimikatz"]["commands"]
+            )
+        ),
+        burp_api_url=str(
+            burp_mod.get("api_url", DEFAULT_CONFIG["modules"]["burp"]["api_url"])
+        ),
+        burp_api_key_env=str(
+            burp_mod.get(
+                "api_key_env", DEFAULT_CONFIG["modules"]["burp"]["api_key_env"]
+            )
+        ),
+        burp_timeout_sec=int(
+            burp_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["burp"]["timeout_sec"]
+            )
+        ),
+        burp_scan_timeout_sec=int(
+            burp_mod.get(
+                "scan_timeout_sec",
+                DEFAULT_CONFIG["modules"]["burp"]["scan_timeout_sec"],
+            )
+        ),
+        routeros_username=str(
+            routeros_mod.get(
+                "username", DEFAULT_CONFIG["modules"]["routeros"]["username"]
+            )
+        ),
+        routeros_password=str(
+            routeros_mod.get(
+                "password", DEFAULT_CONFIG["modules"]["routeros"]["password"]
+            )
+        ),
+        routeros_port=int(
+            routeros_mod.get("port", DEFAULT_CONFIG["modules"]["routeros"]["port"])
+        ),
+        routeros_plaintext=bool(
+            routeros_mod.get(
+                "plaintext", DEFAULT_CONFIG["modules"]["routeros"]["plaintext"]
+            )
+        ),
+        routeros_timeout_sec=int(
+            routeros_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["routeros"]["timeout_sec"]
+            )
+        ),
+        kev_url=str(
+            triage_mod.get("kev_url", DEFAULT_CONFIG["modules"]["triage"]["kev_url"])
+        ),
+        kev_cache_path=str(
+            triage_mod.get(
+                "kev_cache_path", DEFAULT_CONFIG["modules"]["triage"]["kev_cache_path"]
+            )
+        ),
+        kev_refresh_enabled=bool(
+            triage_mod.get(
+                "kev_refresh_enabled",
+                DEFAULT_CONFIG["modules"]["triage"]["kev_refresh_enabled"],
+            )
+        ),
+        rdns_base_url=str(
+            rdns_mod.get("base_url", DEFAULT_CONFIG["modules"]["rdns"]["base_url"])
+        ),
+        rdns_max_results=int(
+            rdns_mod.get(
+                "max_results", DEFAULT_CONFIG["modules"]["rdns"]["max_results"]
+            )
+        ),
+        rdns_max_pages=int(
+            rdns_mod.get("max_pages", DEFAULT_CONFIG["modules"]["rdns"]["max_pages"])
+        ),
+        rdns_rate_per_sec=float(
+            rdns_mod.get(
+                "rate_per_sec", DEFAULT_CONFIG["modules"]["rdns"]["rate_per_sec"]
+            )
+        ),
+        rdns_burst=int(
+            rdns_mod.get("burst", DEFAULT_CONFIG["modules"]["rdns"]["burst"])
+        ),
+        rdns_timeout_sec=int(
+            rdns_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["rdns"]["timeout_sec"]
+            )
+        ),
+        rdns_user_agent=str(
+            rdns_mod.get("user_agent", DEFAULT_CONFIG["modules"]["rdns"]["user_agent"])
+        ),
     )

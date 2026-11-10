@@ -1,0 +1,273 @@
+"""Probe plugin — minimal HTTP liveness & fingerprint, one GET per target.
+
+The deliberate first touch of a production target. webexplore crawls (tens of
+pages), nikto/xray run full scanner suites; probe sends exactly ONE request
+per host, sleeps `probe_delay_sec` between hosts, and records only what the
+server volunteers: status, redirect destination, server technology, cookie
+flags, security headers. Its footprint is smaller than a single browser page
+load — by design, because testing a live service you do not own is a
+compliance decision, not just a technical one. The delay is a feature, not a
+limitation: a run must never degrade a service it does not own.
+
+Cookies: only the NAME and the Secure/HttpOnly/SameSite flags are recorded —
+values never enter the evidence store. Multiple Set-Cookie headers collapse
+in the HTTP layer (dict merge), so cookie evidence is a sample, not a census.
+
+Like ghrecon, the HTTP layer is injectable (HttpProvider) so tests are
+hermetic, and dry_run reports intent without sending anything.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..core.evidence import Finding
+from ..core.http import HttpProvider, RealHttp
+from ..core.plugin import ModuleContext, SaberPlugin
+
+# Constructor defaults mirrored by GuardrailConfig (probe_*).
+_DEFAULT_TIMEOUT_SEC = 15
+_DEFAULT_DELAY_SEC = 2.0
+
+# Cheap first-line fingerprints from headers; not authoritative — like
+# recon.py's SERVICE_HINTS, these only suggest where to look next.
+TECH_HINTS: tuple[tuple[str, str, str], ...] = (
+    ("server", "gfe", "google-front-end"),
+    ("server", "gws", "google-web-server"),
+    ("server", "google frontend", "google-front-end"),
+    ("server", "envoy", "envoy"),
+    ("server", "cloudflare", "cloudflare"),
+    ("server", "nginx", "nginx"),
+    ("via", "1.1 google", "google-front-end"),
+    ("x-guploader", "", "google-cloud-storage"),
+)
+
+SECURITY_HEADERS = (
+    "strict-transport-security",
+    "content-security-policy",
+    "x-frame-options",
+    "x-content-type-options",
+)
+
+
+@dataclass
+class ProbeResult:
+    target: str
+    url: str = ""
+    status: int | str = 0
+    final_url: str = ""
+    redirected: bool = False
+    server: str = ""
+    tech: list[str] = field(default_factory=list)
+    cookies: list[dict[str, Any]] = field(default_factory=list)
+    security_headers: dict[str, bool] = field(default_factory=dict)
+    down: bool = False
+    dry_run: bool = False
+    error: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "target": self.target,
+            "url": self.url,
+            "status": self.status,
+            "final_url": self.final_url,
+            "redirected": self.redirected,
+            "server": self.server,
+            "tech": self.tech,
+            "cookies": self.cookies,
+            "security_headers": self.security_headers,
+            "down": self.down,
+            "dry_run": self.dry_run,
+            "error": self.error,
+        }
+
+
+def _host_of(target: str) -> str:
+    """Bare host from a target string: strip scheme, userinfo, port, path."""
+    s = (target or "").strip().lower()
+    if "://" in s:
+        s = s.split("://", 1)[1]
+    s = s.split("/", 1)[0]
+    if "@" in s:
+        s = s.rsplit("@", 1)[-1]
+    return s.split(":", 1)[0].strip(".")
+
+
+def _tech_hints(hdrs: dict[str, str]) -> list[str]:
+    found: list[str] = []
+    for key, marker, label in TECH_HINTS:
+        value = hdrs.get(key, "")
+        if value and (not marker or marker in value.lower()):
+            if label not in found:
+                found.append(label)
+    return found
+
+
+def _cookie_summary(set_cookie: str) -> dict[str, Any] | None:
+    """Cookie NAME and flags only — the value never enters the evidence."""
+    first = set_cookie.split(";", 1)[0]
+    if "=" not in first:
+        return None
+    name = first.split("=", 1)[0].strip()
+    if not name:
+        return None
+    rest = set_cookie.lower()
+    samesite = (
+        "lax"
+        if "samesite=lax" in rest
+        else "strict"
+        if "samesite=strict" in rest
+        else "none"
+        if "samesite=none" in rest
+        else "unset"
+    )
+    return {
+        "name": name,
+        "secure": "secure" in rest,
+        "httponly": "httponly" in rest,
+        "samesite": samesite,
+    }
+
+
+class ProbePlugin(SaberPlugin):
+    name = "probe"
+    risk_level = "active"  # one GET per host is still target traffic
+
+    def __init__(
+        self,
+        http: HttpProvider | None = None,
+        timeout_sec: int = _DEFAULT_TIMEOUT_SEC,
+        delay_sec: float = _DEFAULT_DELAY_SEC,
+    ) -> None:
+        """`http` injects the HTTP layer so tests never touch the network."""
+        self._http = http or RealHttp()
+        self.timeout_sec = timeout_sec
+        self._explicit_timeout = timeout_sec != _DEFAULT_TIMEOUT_SEC
+        self.delay_sec = delay_sec
+        self._explicit_delay = delay_sec != _DEFAULT_DELAY_SEC
+
+    # ---------- config ----------
+
+    def _apply_config(self, ctx: ModuleContext) -> None:
+        """Fill unset parameters from saber.yaml at run time (see ghrecon.py)."""
+        cfg = ctx.config
+        if not self._explicit_timeout:
+            self.timeout_sec = cfg.probe_timeout_sec
+        if not self._explicit_delay:
+            self.delay_sec = cfg.probe_delay_sec
+
+    # ---------- main ----------
+
+    def run(self, targets: list[str], ctx: ModuleContext) -> dict[str, Any]:
+        self._apply_config(ctx)
+        results: list[dict[str, Any]] = []
+
+        for index, target in enumerate(targets):
+            decision = ctx.scope.check(target)
+            if not decision:
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="target.skipped",
+                    target=target,
+                    detail={"reason": decision.reason},
+                )
+                continue
+
+            url = f"https://{_host_of(target)}/"
+
+            if ctx.dry_run:
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="probe.dry_run",
+                    target=target,
+                    detail={"would_request": f"GET {url}"},
+                )
+                results.append(
+                    ProbeResult(
+                        target=target,
+                        url=url,
+                        status="dry-run",
+                        dry_run=True,
+                    ).to_dict()
+                )
+                continue
+
+            # Rate limit BETWEEN hosts: nothing to be gentle about on the
+            # first request, and every later request keeps the delay.
+            if index > 0:
+                time.sleep(self.delay_sec)
+
+            resp = self._http.get(url, timeout=self.timeout_sec)
+            ctx.evidence.audit(
+                actor=self.name,
+                action="probe.request",
+                target=target,
+                detail={"url": url, "status": resp.status},
+            )
+            results.append(self._record(target, url, resp, ctx).to_dict())
+
+        return {"module": self.name, "results": results}
+
+    # ---------- single target ----------
+
+    def _record(
+        self, target: str, url: str, resp: Any, ctx: ModuleContext
+    ) -> ProbeResult:
+        res = ProbeResult(target=target, url=url)
+
+        if resp.status == 0 or resp.error:
+            res.down = True
+            res.error = resp.error or f"HTTP {resp.status}"
+            ctx.evidence.audit(
+                actor=self.name,
+                action="probe.down",
+                target=target,
+                detail={"url": url, "error": res.error},
+            )
+            return res
+
+        res.status = resp.status
+        res.final_url = resp.url or url
+        # Normalize only for the comparison: a final_url that legitimately
+        # ends with "/" must not be mangled in the recorded evidence.
+        res.redirected = res.final_url.rstrip("/") != url.rstrip("/")
+        hdrs = {k.lower(): v for k, v in (resp.headers or {}).items()}
+        res.server = hdrs.get("server", "")
+        res.tech = _tech_hints(hdrs)
+
+        cookie_hdr = hdrs.get("set-cookie", "")
+        if cookie_hdr:
+            summary = _cookie_summary(cookie_hdr)
+            if summary:
+                res.cookies = [summary]
+
+        res.security_headers = {h: (h in hdrs) for h in SECURITY_HEADERS}
+
+        ctx.evidence.record_finding(
+            Finding(
+                module=self.name,
+                target=target,
+                severity="info",
+                title=f"HTTP alive: {resp.status} on {target}",
+                evidence={
+                    "url": url,
+                    "final_url": res.final_url or None,
+                    "redirected": res.redirected,
+                    "server": res.server or None,
+                    "tech": res.tech,
+                    "cookies": res.cookies,  # names + flags only, never values
+                    "security_headers": res.security_headers,
+                    "requests_sent": 1,
+                    "note": "cookie evidence is a sample: multi Set-Cookie "
+                    "headers collapse in the HTTP layer",
+                },
+            )
+        )
+        return res
+
+
+from ..core.registry import registry  # noqa: E402
+
+registry.register(ProbePlugin())

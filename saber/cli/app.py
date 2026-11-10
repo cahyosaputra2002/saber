@@ -8,8 +8,14 @@ from pathlib import Path
 import typer
 
 from .. import __version__
-from ..core import (EvidenceStore, GuardrailConfig, ModuleContext, Scope,
-                    ScopeGate, load_config)
+from ..core import (
+    EvidenceStore,
+    GuardrailConfig,
+    ModuleContext,
+    Scope,
+    ScopeGate,
+    load_config,
+)
 from ..core.registry import registry
 
 app = typer.Typer(
@@ -20,15 +26,25 @@ app = typer.Typer(
 
 _MODULES = [
     # phase 1-4 (foundation)
-    "saber.plugins.recon", "saber.plugins.vulnscan",
-    "saber.plugins.exploit", "saber.plugins.triage",
+    "saber.plugins.recon",
+    "saber.plugins.vulnscan",
+    "saber.plugins.exploit",
+    "saber.plugins.triage",
     # tool integrations
-    "saber.plugins.nmap", "saber.plugins.nikto", "saber.plugins.gobuster",
-    "saber.plugins.webexplore", "saber.plugins.xray", "saber.plugins.ghrecon",
-    "saber.plugins.sqlmap", "saber.plugins.capture", "saber.plugins.mimikatz",
+    "saber.plugins.nmap",
+    "saber.plugins.nikto",
+    "saber.plugins.gobuster",
+    "saber.plugins.webexplore",
+    "saber.plugins.xray",
+    "saber.plugins.ghrecon",
+    "saber.plugins.sqlmap",
+    "saber.plugins.capture",
+    "saber.plugins.mimikatz",
     "saber.plugins.burp",
     "saber.plugins.routeros",
     "saber.plugins.rdns",
+    "saber.plugins.ctlogs",
+    "saber.plugins.probe",
     "saber.plugins.hydra",
     "saber.plugins.php2shell",
     "saber.plugins.php2shell_defend",
@@ -48,7 +64,9 @@ def _load_modules() -> None:
 
 
 @app.command()
-def init(scope_file: Path = typer.Option(Path("scope.yaml"), help="Scope file to create")) -> None:
+def init(
+    scope_file: Path = typer.Option(Path("scope.yaml"), help="Scope file to create"),
+) -> None:
     """Write an engagement scope template."""
     if scope_file.exists():
         typer.echo(f"[!] {scope_file} already exists; not overwriting")
@@ -66,7 +84,9 @@ def check(
     gate = ScopeGate(Scope.from_file(scope_file))
     decision = gate.check(target)
     status = "ALLOWED" if decision else "REFUSED"
-    typer.echo(f"[{status}] {decision.target} resolved={decision.resolved} — {decision.reason}")
+    typer.echo(
+        f"[{status}] {decision.target} resolved={decision.resolved} — {decision.reason}"
+    )
     if not decision:
         raise typer.Exit(code=2)
 
@@ -97,11 +117,11 @@ def _notify_after_scan(store: "EvidenceStore", cfg: "GuardrailConfig") -> None:
 
     if not cfg.notify_telegram:
         return
-    notifier = TelegramNotifier(bot_token_env=cfg.notify_bot_token_env,
-                                chat_id_env=cfg.notify_chat_id_env)
+    notifier = TelegramNotifier(
+        bot_token_env=cfg.notify_bot_token_env, chat_id_env=cfg.notify_chat_id_env
+    )
     try:
-        results = notify_critical_findings(store, cfg.notify_min_severity,
-                                           notifier)
+        results = notify_critical_findings(store, cfg.notify_min_severity, notifier)
     except Exception as exc:
         typer.echo(f"    [!] notify: unexpected error ({type(exc).__name__})")
         return
@@ -117,18 +137,27 @@ def scan(
     targets: list[str] = typer.Argument(..., help="Targets to test"),
     scope_file: Path = typer.Option(Path("scope.yaml"), help="Engagement scope file"),
     config_file: Path = typer.Option(Path("saber.yaml"), help="Config file (optional)"),
-    db: Path = typer.Option(Path("saber.db"), help="Evidence database — findings + audit log"),
+    db: Path = typer.Option(
+        Path("saber.db"), help="Evidence database — findings + audit log"
+    ),
     modules: str = typer.Option("recon", help="Comma-separated module names to run"),
     dry_run: bool = typer.Option(False, help="Report actions without sending traffic"),
-    yes: bool = typer.Option(False, help="Auto-confirm every exploit this session (SOFT guardrail)"),
+    yes: bool = typer.Option(
+        False, help="Auto-confirm every exploit this session (SOFT guardrail)"
+    ),
 ) -> None:
     """Run active modules against targets (scope-gated)."""
     _load_modules()
     gate = ScopeGate(Scope.from_file(scope_file))
     cfg = load_config(config_file) if config_file.exists() else load_config()
     store = EvidenceStore(db, enabled=cfg.audit_enabled)
-    ctx = ModuleContext(scope=gate, evidence=store, config=cfg,
-                        dry_run=dry_run, yes_mode=yes or cfg.yes_mode)
+    ctx = ModuleContext(
+        scope=gate,
+        evidence=store,
+        config=cfg,
+        dry_run=dry_run,
+        yes_mode=yes or cfg.yes_mode,
+    )
 
     typer.echo(f"saber {__version__} — guardrail warnings:")
     for w in cfg.warnings():
@@ -148,8 +177,12 @@ def scan(
         typer.echo("[!] no targets in scope; aborting")
         raise typer.Exit(code=2)
 
-    store.audit(actor="cli", action="scan.start", target=",".join(allowed),
-                detail={"dry_run": dry_run, "yes": yes, "count": len(allowed)})
+    store.audit(
+        actor="cli",
+        action="scan.start",
+        target=",".join(allowed),
+        detail={"dry_run": dry_run, "yes": yes, "count": len(allowed)},
+    )
 
     requested = [m.strip() for m in modules.split(",") if m.strip()]
     unknown = [m for m in requested if not registry.get(m)]
@@ -162,10 +195,13 @@ def scan(
     for name in requested:
         plugin = registry.get(name)
         if plugin and plugin.risk_level == "exploit" and not confirmed:
-            typer.echo(f"[!] {name} is an exploit module — it can break the "
-                       f"target (lockouts, data changes).")
-            if not typer.confirm(f"Run {name} against {len(allowed)} in-scope "
-                                 f"target(s)?", default=False):
+            typer.echo(
+                f"[!] {name} is an exploit module — it can break the "
+                f"target (lockouts, data changes)."
+            )
+            if not typer.confirm(
+                f"Run {name} against {len(allowed)} in-scope target(s)?", default=False
+            ):
                 typer.echo(f"    [i] skipping {name} (not confirmed)")
                 continue
             confirmed = True
@@ -174,34 +210,65 @@ def scan(
         if out.get("error"):
             typer.echo(f"    [!] {out['error']}")
         if not out.get("results") and not out.get("error"):
-            typer.echo(f"    [i] no work configured for {name} "
-                       f"(register modules/options in your saber config)")
+            typer.echo(
+                f"    [i] no work configured for {name} "
+                f"(register modules/options in your saber config)"
+            )
         for res in out.get("results", []):
-            if "open_ports" in res:          # recon
-                typer.echo(f"    {res['target']}: ports={res['open_ports']}"
-                           f" services={res.get('services', {})}"
-                           f" subdomains={len(res.get('subdomains', []))}")
+            if "open_ports" in res:  # recon
+                typer.echo(
+                    f"    {res['target']}: ports={res['open_ports']}"
+                    f" services={res.get('services', {})}"
+                    f" subdomains={len(res.get('subdomains', []))}"
+                )
+            elif "ct_hosts" in res:  # ctlogs
+                typer.echo(
+                    f"    {res['target']}: ct_hosts={res['ct_hosts']}"
+                    f" resolvable={res.get('resolvable', 0)}"
+                    f" status={res.get('status', '?')}"
+                )
+            elif "status" in res:  # probe
+                redirect = f" -> {res['final_url']}" if res.get("redirected") else ""
+                typer.echo(
+                    f"    {res['target']}: status={res['status']}"
+                    f" server={res.get('server') or '?'}"
+                    f" tech={res.get('tech') or []}"
+                    f"{redirect}"
+                    + (" [down]" if res.get("down") else "")
+                    + (" [dry-run]" if res.get("dry_run") else "")
+                )
             elif "findings" in res and isinstance(res["findings"], list):
-                typer.echo(f"    {res['target']}: {len(res['findings'])} finding(s)"
-                           + (" [dry-run]" if res.get("dry_run") else ""))
+                typer.echo(
+                    f"    {res['target']}: {len(res['findings'])} finding(s)"
+                    + (" [dry-run]" if res.get("dry_run") else "")
+                )
                 for f in res["findings"]:
                     label = f.get("name") or f.get("title") or "finding"
-                    extra = f" ({f['template_id']}) @ {f['matched_at']}" \
-                        if "template_id" in f else ""
+                    extra = (
+                        f" ({f['template_id']}) @ {f['matched_at']}"
+                        if "template_id" in f
+                        else ""
+                    )
                     sev = str(f.get("severity", "info")).upper()
                     typer.echo(f"      [{sev}] {label}{extra}")
-            elif "ranked" in res:         # triage
+            elif "ranked" in res:  # triage
                 ranked = res["ranked"]
-                typer.echo(f"    {res['target']}: {len(ranked)} ranked"
-                           f" [{res.get('source', '?')}]")
+                typer.echo(
+                    f"    {res['target']}: {len(ranked)} ranked"
+                    f" [{res.get('source', '?')}]"
+                )
                 for row in ranked[:10]:
-                    typer.echo(f"      #{row['rank']} [{row['priority'].upper()}]"
-                               f" finding={row['finding_id']}"
-                               f" — {row['rationale']}")
-            elif "job_id" in res:            # exploit
-                typer.echo(f"    {res['target']}: module={res['module']}"
-                           f" job={res['job_id']}"
-                           f" sessions={res['sessions']}")
+                    typer.echo(
+                        f"      #{row['rank']} [{row['priority'].upper()}]"
+                        f" finding={row['finding_id']}"
+                        f" — {row['rationale']}"
+                    )
+            elif "job_id" in res:  # exploit
+                typer.echo(
+                    f"    {res['target']}: module={res['module']}"
+                    f" job={res['job_id']}"
+                    f" sessions={res['sessions']}"
+                )
                 if res.get("error"):
                     typer.echo(f"      [!] {res['error']}")
             else:
@@ -214,10 +281,14 @@ def scan(
 def report(
     scope_file: Path = typer.Option(Path("scope.yaml"), help="Engagement scope file"),
     outdir: Path = typer.Option(Path("reports"), help="Directory to write report into"),
-    name: str = typer.Option("report", help="Output file stem (report.md / report.json)"),
+    name: str = typer.Option(
+        "report", help="Output file stem (report.md / report.json)"
+    ),
     db: Path = typer.Option(Path("saber.db"), help="Evidence database"),
     style: str = typer.Option("standard", help="Report style: standard | flowaudit"),
-    prev: Path = typer.Option(None, help="Previous run's report.json — flowaudit rerun diff + health trend"),
+    prev: Path = typer.Option(
+        None, help="Previous run's report.json — flowaudit rerun diff + health trend"
+    ),
 ) -> None:
     """Generate the engagement report (Markdown + JSON) from recorded evidence.
 
@@ -228,8 +299,13 @@ def report(
     """
     import json as _json
 
-    from ..core.report import (build_report, render_flowaudit, render_json,
-                               render_markdown, write_report)
+    from ..core.report import (
+        build_report,
+        render_flowaudit,
+        render_json,
+        render_markdown,
+        write_report,
+    )
 
     if style not in ("standard", "flowaudit"):
         typer.echo(f"[!] unknown style: {style} (standard | flowaudit)")
@@ -240,9 +316,11 @@ def report(
 
     store = EvidenceStore(db)
     scope = Scope.from_file(scope_file) if scope_file.exists() else None
-    rep = build_report(store, scope=scope,
-                       meta={"tool": "saber", "version": __version__,
-                             "database": str(db)})
+    rep = build_report(
+        store,
+        scope=scope,
+        meta={"tool": "saber", "version": __version__, "database": str(db)},
+    )
     store.close()
 
     if style == "flowaudit":
@@ -260,8 +338,10 @@ def report(
         js.write_text(render_json(rep), encoding="utf-8")
         typer.echo(f"[+] wrote {md}")
         typer.echo(f"[+] wrote {js}")
-        typer.echo(f"[i] {rep['summary']['findings']} finding(s) across"
-                   f" {rep['summary']['targets']} target(s)")
+        typer.echo(
+            f"[i] {rep['summary']['findings']} finding(s) across"
+            f" {rep['summary']['targets']} target(s)"
+        )
         # headline preview: verdict + health score
         text = render_flowaudit(rep, prev=prev_rep)
         verdict = next((l for l in text.splitlines() if l.startswith("**")), "")
@@ -271,8 +351,10 @@ def report(
     paths = write_report(rep, outdir, name)
     typer.echo(f"[+] wrote {paths['markdown']}")
     typer.echo(f"[+] wrote {paths['json']}")
-    typer.echo(f"[i] {rep['summary']['findings']} finding(s) across"
-               f" {rep['summary']['targets']} target(s)")
+    typer.echo(
+        f"[i] {rep['summary']['findings']} finding(s) across"
+        f" {rep['summary']['targets']} target(s)"
+    )
 
     # stdout preview so an operator sees the headline without opening the file.
     typer.echo("\n" + render_markdown(rep).split("## Engagement scope")[0].rstrip())

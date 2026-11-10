@@ -12,12 +12,12 @@ by this tool.** Saber logs actions, but logging is not consent.
 Phases 0–5 (foundation, recon, vuln scan, exploitation, LLM triage, reporting)
 — complete and verified end-to-end (exploit tested live against a real
 msfrpcd in WSL2). Triage and reporting are pure-Python and need no daemon.
-Phase 5 adds twenty-one tool integrations and audit modules — nmap, nikto,
+Phase 5 adds twenty-three tool integrations and audit modules — nmap, nikto,
 gobuster, webexplore, xray, ghrecon, sqlmap, php2shell, capture (tshark),
-mimikatz, and burp (Burp Suite Pro REST API), plus pure-Python modules rdns,
-routeros, wpauth, wpa, hashcrack, webverify, wireless, accesscontrol, and a
-WSL2 bridge for hydra — each wrapped as a scope-gated plugin with the same
-`risk_level` contract and hermetic tests.
+mimikatz, and burp (Burp Suite Pro REST API), plus pure-Python modules ctlogs,
+probe, rdns, routeros, wpauth, wpa, hashcrack, webverify, wireless,
+accesscontrol, and a WSL2 bridge for hydra — each wrapped as a scope-gated
+plugin with the same `risk_level` contract and hermetic tests.
 
 | `saber/plugins/exploit.py` | Metasploit orchestration via msfrpcd — launch modules, collect sessions, run post-ex commands |
 | `saber/core/msf.py` | Injectable Metasploit RPC client (pymetasploit3), fail-fast on daemon down |
