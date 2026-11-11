@@ -36,13 +36,17 @@ GOBUSTER_DIR_OUTPUT = "\n".join(
     ]
 )
 
-# gobuster `dns -q` prints bare hostnames, optionally "Found:"-prefixed.
+# gobuster `dns -q` prints one line per find. Since 3.8 the line is
+# "<host> <ip>,<ip>,..." (host + its resolved addresses); older builds
+# printed bare hostnames, optionally "Found:"-prefixed. Words that do not
+# resolve print nothing. Shapes below captured from the bundled 3.8.2
+# binary — see brain/kerja/google-vrp/gobuster_dns_real.txt.
 GOBUSTER_DNS_OUTPUT = "\n".join(
     [
-        "admin.in-scope.test",
+        "admin.in-scope.test 10.10.14.10,10.10.14.11",
         "Found: dev.in-scope.test",
         "",
-        "Resolving target... done",  # noise: no match
+        "Resolving target... done",  # noise: address-guard rejects it
     ]
 )
 
@@ -166,6 +170,20 @@ def test_gobuster_parses_dns_output() -> None:
     entries = GobusterPlugin._parse_entries(GOBUSTER_DNS_OUTPUT, "dns")
     assert [e["path"] for e in entries] == ["admin.in-scope.test", "dev.in-scope.test"]
     assert all(e["status"] is None for e in entries)
+    assert entries[0]["addresses"] == "10.10.14.10,10.10.14.11"
+
+
+def test_gobuster_parses_real_dns_line() -> None:
+    """A line exactly as gobuster 3.8.2 printed it against google.com during
+    the live engagement: host becomes the path, address list the evidence."""
+    real = (
+        "admin.google.com 2404:6800:4003:c02::64,2404:6800:4003:c02::8b,"
+        "142.250.4.139,142.250.4.113"
+    )
+    entries = GobusterPlugin._parse_entries(real, "dns")
+    assert [e["path"] for e in entries] == ["admin.google.com"]
+    assert entries[0]["addresses"].startswith("2404:6800:4003:c02::64")
+    assert entries[0]["status"] is None
 
 
 def test_gobuster_empty_output_yields_no_findings(

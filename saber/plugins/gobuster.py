@@ -251,6 +251,16 @@ class GobusterPlugin(SaberPlugin):
                 line = line[len("Found:") :].strip()
             if not line:
                 continue
+            addrs = ""
+            if mode == "dns" and " " in line:
+                # gobuster >= 3.8 prints "<host> <ip>,<ip>,..." per find: the
+                # host is the discovery, the address list rides as evidence.
+                # The tail must be a comma-separated v4/v6 address list —
+                # otherwise the line is noise and stays space-separated so
+                # the entry regex still rejects it.
+                host, _, rest = line.partition(" ")
+                if rest and set(rest) <= set("0123456789abcdefABCDEF:.,"):
+                    line, addrs = host, rest
             match = _ENTRY_RE.match(line)
             if not match:
                 continue
@@ -262,9 +272,10 @@ class GobusterPlugin(SaberPlugin):
             if mode == "dir" and not path.startswith("/"):
                 path = "/" + path
             status = int(match.group("status")) if match.group("status") else None
-            entries.append(
-                {"path": path, "status": status, "size": match.group("size")}
-            )
+            entry = {"path": path, "status": status, "size": match.group("size")}
+            if addrs:
+                entry["addresses"] = addrs
+            entries.append(entry)
         return entries
 
     @staticmethod
@@ -439,6 +450,8 @@ class GobusterPlugin(SaberPlugin):
                         "mode": mode,
                         "url": url,
                     }
+                    if entry.get("addresses"):
+                        finding["addresses"] = entry["addresses"]
                     findings.append(finding)
                     ctx.evidence.record_finding(
                         Finding(
