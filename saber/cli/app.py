@@ -141,7 +141,12 @@ def scan(
         Path("saber.db"), help="Evidence database — findings + audit log"
     ),
     modules: str = typer.Option("recon", help="Comma-separated module names to run"),
-    dry_run: bool = typer.Option(False, help="Report actions without sending traffic"),
+    dry_run: bool | None = typer.Option(
+        None,
+        "--dry-run/--no-dry-run",
+        help="Report actions without sending traffic (default: config "
+        "guardrails.exploit.dry_run_default, which ships True)",
+    ),
     yes: bool = typer.Option(
         False, help="Auto-confirm every exploit this session (SOFT guardrail)"
     ),
@@ -150,6 +155,12 @@ def scan(
     _load_modules()
     gate = ScopeGate(Scope.from_file(scope_file))
     cfg = load_config(config_file) if config_file.exists() else load_config()
+    # An explicit flag wins; otherwise the engagement config decides. The
+    # config field exists specifically so a plain `saber scan` plans instead
+    # of touching the wire — honoring it is a compliance contract, not a
+    # nicety (engagement configs state "scan default: nol traffic").
+    if dry_run is None:
+        dry_run = cfg.dry_run_default
     store = EvidenceStore(db, enabled=cfg.audit_enabled)
     ctx = ModuleContext(
         scope=gate,

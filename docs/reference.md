@@ -53,7 +53,7 @@ python -m saber scan 10.10.14.1 --scope-file ../saber-engagements/myclient/scope
 | `--config-file` | `saber.yaml` | Config (lihat `config/saber.yaml.example`); tidak ada file = pakai default |
 | `--db` | `saber.db` | Lokasi evidence database (findings + audit log) |
 | `--modules` | `recon` | Daftar modul dipisah koma |
-| `--dry-run` / `--no-dry-run` | `no-dry-run` | Catat intent tanpa kirim traffic |
+| `--dry-run` / `--no-dry-run` | config `dry_run_default` (bawaan: `dry-run`) | Catat intent tanpa kirim traffic; flag eksplisit menimpa config |
 | `--yes` / `--no-yes` | `no-yes` | Auto-confirm setiap exploit (guardrail SOFT) |
 
 Setiap modul punya `risk_level`: `passive` (recon, triage, ghrecon, rdns), `active`

@@ -29,9 +29,11 @@ class FakePlugin:
         self.name = name
         self.risk_level = risk_level
         self.ran = False
+        self.dry_run = None
 
     def run(self, targets, ctx):
         self.ran = True
+        self.dry_run = ctx.dry_run
         return {"module": self.name, "results": []}
 
 
@@ -58,16 +60,26 @@ def _patch(name: str, risk_level: str, originals: dict):
 
 
 def _run(*args, scope_file, stdin=""):
-    return runner.invoke(app, ["scan", *args, "--scope-file", str(scope_file)],
-                         input=stdin)
+    return runner.invoke(
+        app, ["scan", *args, "--scope-file", str(scope_file)], input=stdin
+    )
 
 
 def test_exploit_module_is_gated(scope_file, restore_modules, monkeypatch):
+    """The confirmation prompt belongs to LIVE scans — a plain scan now
+    plans (dry) by default via guardrails.exploit.dry_run_default, so this
+    gate test must opt into live explicitly."""
     plugin = _patch("hydra", "exploit", restore_modules)
     monkeypatch.setattr(cli, "_load_modules", lambda: None)
 
-    result = _run("127.0.0.1", "--modules", "hydra", scope_file=scope_file,
-                  stdin="n\n")
+    result = _run(
+        "127.0.0.1",
+        "--modules",
+        "hydra",
+        "--no-dry-run",
+        scope_file=scope_file,
+        stdin="n\n",
+    )
 
     assert result.exit_code == 0
     assert "not confirmed" in result.output
@@ -78,8 +90,7 @@ def test_exploit_module_runs_after_confirm(scope_file, restore_modules, monkeypa
     plugin = _patch("hydra", "exploit", restore_modules)
     monkeypatch.setattr(cli, "_load_modules", lambda: None)
 
-    result = _run("127.0.0.1", "--modules", "hydra", scope_file=scope_file,
-                  stdin="y\n")
+    result = _run("127.0.0.1", "--modules", "hydra", scope_file=scope_file, stdin="y\n")
 
     assert result.exit_code == 0
     assert plugin.ran is True
@@ -89,8 +100,7 @@ def test_yes_flag_skips_the_prompt(scope_file, restore_modules, monkeypatch):
     plugin = _patch("hydra", "exploit", restore_modules)
     monkeypatch.setattr(cli, "_load_modules", lambda: None)
 
-    result = _run("127.0.0.1", "--modules", "hydra", "--yes",
-                  scope_file=scope_file)
+    result = _run("127.0.0.1", "--modules", "hydra", "--yes", scope_file=scope_file)
 
     assert result.exit_code == 0
     assert "confirm" not in result.output
@@ -101,8 +111,7 @@ def test_dry_run_skips_the_prompt(scope_file, restore_modules, monkeypatch):
     plugin = _patch("hydra", "exploit", restore_modules)
     monkeypatch.setattr(cli, "_load_modules", lambda: None)
 
-    result = _run("127.0.0.1", "--modules", "hydra", "--dry-run",
-                  scope_file=scope_file)
+    result = _run("127.0.0.1", "--modules", "hydra", "--dry-run", scope_file=scope_file)
 
     assert result.exit_code == 0
     assert "confirm" not in result.output
@@ -118,3 +127,101 @@ def test_passive_module_needs_no_prompt(scope_file, restore_modules, monkeypatch
     assert result.exit_code == 0
     assert "exploit module" not in result.output
     assert plugin.ran is True
+
+
+# ---------- dry_run_default: the config field must govern a plain scan ----------
+#
+# guardrails.exploit.dry_run_default exists in DEFAULT_CONFIG (True) since the
+# fase-0 commit, and engagement configs set it with the explicit contract
+# "scan default: catat intent, nol traffic" — but the CLI hardcoded
+# typer.Option(False) and never read the field, so every plain `saber scan`
+# went live despite the config. Found during the Google VRP engagement when a
+# 12-GET webexplore crawl ran instead of the intended dry-run.
+
+
+def _config(tmp_path, dry_run_default: bool):
+    p = tmp_path / "saber.yaml"
+    p.write_text(
+        "guardrails:\n"
+        "  exploit:\n"
+        f"    dry_run_default: {str(dry_run_default).lower()}\n",
+        encoding="utf-8",
+    )
+    return p
+
+
+def test_config_dry_run_default_true_makes_plain_scan_dry(
+    scope_file, restore_modules, monkeypatch, tmp_path
+):
+    plugin = _patch("rdns", "passive", restore_modules)
+    monkeypatch.setattr(cli, "_load_modules", lambda: None)
+
+    result = _run(
+        "127.0.0.1",
+        "--modules",
+        "rdns",
+        "--config-file",
+        str(_config(tmp_path, True)),
+        scope_file=scope_file,
+    )
+
+    assert result.exit_code == 0
+    assert plugin.ran is True
+    assert plugin.dry_run is True
+
+
+def test_no_dry_run_flag_overrides_config_default(
+    scope_file, restore_modules, monkeypatch, tmp_path
+):
+    plugin = _patch("rdns", "passive", restore_modules)
+    monkeypatch.setattr(cli, "_load_modules", lambda: None)
+
+    result = _run(
+        "127.0.0.1",
+        "--modules",
+        "rdns",
+        "--config-file",
+        str(_config(tmp_path, True)),
+        "--no-dry-run",
+        scope_file=scope_file,
+    )
+
+    assert result.exit_code == 0
+    assert plugin.ran is True
+    assert plugin.dry_run is False
+
+
+def test_dry_run_flag_overrides_config_false(
+    scope_file, restore_modules, monkeypatch, tmp_path
+):
+    plugin = _patch("rdns", "passive", restore_modules)
+    monkeypatch.setattr(cli, "_load_modules", lambda: None)
+
+    result = _run(
+        "127.0.0.1",
+        "--modules",
+        "rdns",
+        "--config-file",
+        str(_config(tmp_path, False)),
+        "--dry-run",
+        scope_file=scope_file,
+    )
+
+    assert result.exit_code == 0
+    assert plugin.ran is True
+    assert plugin.dry_run is True
+
+
+def test_missing_config_file_defaults_to_dry_run(
+    scope_file, restore_modules, monkeypatch
+):
+    """DEFAULT_CONFIG ships dry_run_default: True — a plain scan with no
+    saber.yaml anywhere must plan, not touch the wire."""
+    plugin = _patch("rdns", "passive", restore_modules)
+    monkeypatch.setattr(cli, "_load_modules", lambda: None)
+
+    result = _run("127.0.0.1", "--modules", "rdns", scope_file=scope_file)
+
+    assert result.exit_code == 0
+    assert plugin.ran is True
+    assert plugin.dry_run is True
