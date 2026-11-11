@@ -275,6 +275,62 @@ def test_success_body_never_recorded(tmp_path) -> None:
     assert ev["body_excerpt"] is None
 
 
+def test_content_type_and_cors_headers_recorded(tmp_path) -> None:
+    """Two headers decide the story on an unknown API host: the served
+    Content-Type (application/json+protobuf means a live RPC surface,
+    text/html a generic error page) and the CORS block (a reflected
+    Access-Control-Allow-Origin with credentials is a cross-origin read
+    misconfiguration class). Probe already received both in its single
+    GET — record them instead of discarding."""
+    http = FakeHttp(
+        {
+            "https://api.wing.com/": HttpResponse(
+                status=404,
+                url="https://api.wing.com/",
+                body='{"error": {"code": 404}}',
+                headers={
+                    "server": "ESF",
+                    "Content-Type": "application/json+protobuf; charset=utf-8",
+                    "Access-Control-Allow-Origin": "https://app.wing.com",
+                    "Access-Control-Allow-Credentials": "true",
+                    "Access-Control-Allow-Methods": "POST, OPTIONS",
+                    "Access-Control-Expose-Headers": "grpc-status",
+                },
+            ),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["api.wing.com"])
+
+    ev = ctx.evidence.findings_for("api.wing.com")[0]["evidence"]
+    assert ev["content_type"] == "application/json+protobuf; charset=utf-8"
+    cors = ev["cors"]
+    assert cors["access-control-allow-origin"] == "https://app.wing.com"
+    assert cors["access-control-allow-credentials"] == "true"
+    assert cors["access-control-allow-methods"] == "POST, OPTIONS"
+    assert cors["access-control-expose-headers"] == "grpc-status"
+    # Header lookup is case-insensitive: providers do not normalize case.
+    assert out["results"][0]["content_type"].startswith("application/json+protobuf")
+
+
+def test_cors_absent_when_not_served(tmp_path) -> None:
+    """A host that sets no CORS headers records an empty block — the
+    evidence must distinguish 'no CORS policy' from 'never tested'."""
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page(
+                "https://www.wing.com/", headers={"server": "gws"}
+            ),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+
+    ev = ctx.evidence.findings_for("www.wing.com")[0]["evidence"]
+    assert ev["cors"] == {}
+    assert ev["content_type"] is None
+
+
 def test_redirect_destination_recorded(tmp_path) -> None:
     http = FakeHttp(
         {

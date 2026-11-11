@@ -761,7 +761,12 @@ whitespace dikolaps): format error mengidentifikasi kelas service —
 clients6 API root menjawab 404 dengan JSON error yang khas, frontend
 HTML dengan halaman branded — perbedaan itu menentukan langkah
 berikutnya di host yang belum dikenal. Body 2xx tidak pernah disimpan:
-page content adalah domain webexplore.
+page content adalah domain webexplore. Probe juga mencatat
+`content_type` respons dan blok **CORS** (`cors`): MIME
+`application/json+protobuf` menandai permukaan RPC hidup vs halaman error
+HTML generik, dan kebijakan CORS yang dilayankan (origin ter-refleksi +
+`Access-Control-Allow-Credentials: true` = kelas miskonfigurasi
+cross-origin read) — semuanya dari GET tunggal yang sudah dikirim.
 
 Delay antar host adalah **fitur compliance, bukan keterbatasan**: sebuah run
 tidak boleh men-degrade layanan yang bukan miliknya. Saat scope file cuma

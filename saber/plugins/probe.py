@@ -62,6 +62,20 @@ SECURITY_HEADERS = (
 # the budget on content, not indentation.
 _BODY_EXCERPT_MAX = 400
 
+# The CORS block of the response: the served policy of an API host. A
+# reflected Access-Control-Allow-Origin paired with
+# Access-Control-Allow-Credentials: true is the signature of the
+# cross-origin read misconfiguration class — worth recording on every
+# probe, since the single GET already carries the answer.
+CORS_HEADERS = (
+    "access-control-allow-origin",
+    "access-control-allow-credentials",
+    "access-control-allow-methods",
+    "access-control-allow-headers",
+    "access-control-expose-headers",
+    "access-control-max-age",
+)
+
 
 def _body_excerpt(body: str) -> str | None:
     """Compact excerpt of an error body, or None when there is nothing to
@@ -90,6 +104,8 @@ class ProbeResult:
     cookies: list[dict[str, Any]] = field(default_factory=list)
     security_headers: dict[str, bool] = field(default_factory=dict)
     body_excerpt: str | None = None
+    content_type: str | None = None
+    cors: dict[str, str] = field(default_factory=dict)
     down: bool = False
     dry_run: bool = False
     error: str = ""
@@ -108,6 +124,8 @@ class ProbeResult:
             "cookies": self.cookies,
             "security_headers": self.security_headers,
             "body_excerpt": self.body_excerpt,
+            "content_type": self.content_type,
+            "cors": self.cors,
             "down": self.down,
             "dry_run": self.dry_run,
             "error": self.error,
@@ -348,6 +366,8 @@ class ProbePlugin(SaberPlugin):
                 res.cookies = [summary]
 
         res.security_headers = {h: (h in hdrs) for h in SECURITY_HEADERS}
+        res.content_type = hdrs.get("content-type")
+        res.cors = {h: hdrs[h] for h in CORS_HEADERS if h in hdrs}
         # An error body identifies the service class (API JSON error vs
         # branded HTML frontend — decisive for clients6-style hosts); a 2xx
         # body is content the probe never keeps.
@@ -376,6 +396,8 @@ class ProbePlugin(SaberPlugin):
                     "cookies": res.cookies,  # names + flags only, never values
                     "security_headers": res.security_headers,
                     "body_excerpt": res.body_excerpt,
+                    "content_type": res.content_type,
+                    "cors": res.cors,
                     "requests_sent": 1,
                     "note": "cookie evidence is a sample: multi Set-Cookie "
                     "headers collapse in the HTTP layer",
