@@ -163,14 +163,23 @@ def test_http_error_status_is_alive_not_down(tmp_path) -> None:
     assert len(ctx.evidence.findings_for("www.wing.com")) == 1
 
 
-def test_down_host_records_no_finding(tmp_path) -> None:
+def test_down_host_records_down_finding(tmp_path) -> None:
+    """A down host still gets an evidence row. Without it the store cannot
+    tell "tested, transport failed" from "never touched" — a 240-host DNS
+    wave showed the gap when 15 down hosts (mail/DNS infra, blogger hosts)
+    left no trace, making them look unprobed and re-runs waste budget."""
     ctx = make_ctx(tmp_path, ["*.wing.com"])
     out = run(ProbePlugin(http=FakeHttp(), delay_sec=0), ctx, ["down.wing.com"])
     res = out["results"][0]
     assert res["down"] is True
     assert res["status"] == 0
-    assert ctx.evidence.all_findings() == []
     assert "probe.down" in audit_actions(ctx)
+    finds = ctx.evidence.findings_for("down.wing.com")
+    assert len(finds) == 1
+    ev = finds[0]["evidence"]
+    assert ev["verdict"] == "down"
+    assert ev["error"]
+    assert ev["requests_sent"] == 0
 
 
 # ---------- evidence ----------

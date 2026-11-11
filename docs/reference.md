@@ -728,7 +728,12 @@ dan jauh lebih ringan dari `nikto`/`xray` (full scanner suite) — footprint-nya
 lebih kecil dari satu page load browser. Catat: status, redirect destination,
 header `Server`, teknologi (hints murah dari header, bukan otoritatif), nama
 cookie + flag Secure/HttpOnly/SameSite (**nilai cookie tidak pernah direkam**),
-dan peta security header.
+dan peta security header. Sejak 11 Nov 2026, **host yang down (gagal di
+transport — refused/timeout/TLS abort) juga direkam sebagai finding**
+(`HTTP down: <host>`, verdict `down`, audit `probe.down` tetap), karena
+tanpa baris itu evidence store tidak bisa membedakan "sudah diuji, down"
+dengan "belum pernah disentuh" — gelombang DNS 240 host membuktikan
+gap ini saat 15 host down tanpa jejak.
 
 Delay antar host adalah **fitur compliance, bukan keterbatasan**: sebuah run
 tidak boleh men-degrade layanan yang bukan miliknya. Saat scope file cuma

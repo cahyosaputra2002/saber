@@ -282,6 +282,25 @@ class ProbePlugin(SaberPlugin):
                 target=target,
                 detail={"url": url, "error": res.error},
             )
+            # A down host still gets an evidence row: without one the store
+            # cannot tell "tested, transport failed" from "never touched",
+            # and later waves waste budget re-probing known-down hosts.
+            ctx.evidence.record_finding(
+                Finding(
+                    module=self.name,
+                    target=target,
+                    severity="info",
+                    title=f"HTTP down: {target}",
+                    evidence={
+                        "url": url,
+                        "down": True,
+                        "verdict": "down",
+                        "auth_kind": None,
+                        "error": res.error,
+                        "requests_sent": 0,
+                    },
+                )
+            )
             return res
 
         res.status = resp.status
