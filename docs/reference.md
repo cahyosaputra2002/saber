@@ -149,7 +149,7 @@ target, dan perintah laporan — evidence/secret tidak pernah masuk chat.
 | `routeros` | active | Audit konfigurasi MikroTik RouterOS (read-only, sara-style) | akun RouterOS + `ip service` api-ssl |
 | `rdns` | passive | Reverse-DNS enrichment: hostname per IP/CIDR via ip.thc.org | tidak ada (query ke ip.thc.org) |
 | `ctlogs` | passive | Enumerasi subdomain dari Certificate Transparency (crt.sh) + suffix-filter anti-typosquat | tidak ada (query ke crt.sh) |
-| `probe` | active | First touch HTTP: **tepat 1 GET per target** — status, redirect, server tech, cookie flags, security headers | tidak ada |
+| `probe` | active | First touch HTTP: **tepat 1 GET per target** — status, redirect, server tech, cookie flags, security headers, body error non-2xx (excerpt) | tidak ada |
 
 ### `recon`
 
@@ -755,6 +755,13 @@ transport — refused/timeout/TLS abort) juga direkam sebagai finding**
 tanpa baris itu evidence store tidak bisa membedakan "sudah diuji, down"
 dengan "belum pernah disentuh" — gelombang DNS 240 host membuktikan
 gap ini saat 15 host down tanpa jejak.
+
+**Body error non-2xx direkam sebagai `body_excerpt`** (kap 400 karakter,
+whitespace dikolaps): format error mengidentifikasi kelas service —
+clients6 API root menjawab 404 dengan JSON error yang khas, frontend
+HTML dengan halaman branded — perbedaan itu menentukan langkah
+berikutnya di host yang belum dikenal. Body 2xx tidak pernah disimpan:
+page content adalah domain webexplore.
 
 Delay antar host adalah **fitur compliance, bukan keterbatasan**: sebuah run
 tidak boleh men-degrade layanan yang bukan miliknya. Saat scope file cuma

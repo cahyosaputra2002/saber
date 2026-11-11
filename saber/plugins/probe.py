@@ -9,6 +9,12 @@ load — by design, because testing a live service you do not own is a
 compliance decision, not just a technical one. The delay is a feature, not a
 limitation: a run must never degrade a service it does not own.
 
+Error bodies: the first non-2xx response body is recorded as a compact
+excerpt (whitespace collapsed, capped) — the error format identifies the
+service class (API JSON vs branded HTML), which is exactly the fingerprint
+that decides the next move on an unknown host. Success bodies are never
+kept: page content is webexplore's domain.
+
 Cookies: only the NAME and the Secure/HttpOnly/SameSite flags are recorded —
 values never enter the evidence store. Multiple Set-Cookie headers collapse
 in the HTTP layer (dict merge), so cookie evidence is a sample, not a census.
@@ -51,6 +57,26 @@ SECURITY_HEADERS = (
     "x-content-type-options",
 )
 
+# Cap on a recorded error-body excerpt: a fingerprint, not a copy of the
+# response. Whitespace runs collapse first so a pretty HTML error spends
+# the budget on content, not indentation.
+_BODY_EXCERPT_MAX = 400
+
+
+def _body_excerpt(body: str) -> str | None:
+    """Compact excerpt of an error body, or None when there is nothing to
+    fingerprint. Only non-2xx bodies are ever passed here: a 2xx body is
+    page content (webexplore's domain), and the probe keeps what the
+    server volunteers to identify itself, not what it serves."""
+    text = (body or "").strip()
+    if not text:
+        return None
+    text = " ".join(text.split())
+    if len(text) > _BODY_EXCERPT_MAX:
+        # Keep the ellipsis inside the budget so the cap is a hard cap.
+        return text[: _BODY_EXCERPT_MAX - 3] + "..."
+    return text
+
 
 @dataclass
 class ProbeResult:
@@ -63,6 +89,7 @@ class ProbeResult:
     tech: list[str] = field(default_factory=list)
     cookies: list[dict[str, Any]] = field(default_factory=list)
     security_headers: dict[str, bool] = field(default_factory=dict)
+    body_excerpt: str | None = None
     down: bool = False
     dry_run: bool = False
     error: str = ""
@@ -80,6 +107,7 @@ class ProbeResult:
             "tech": self.tech,
             "cookies": self.cookies,
             "security_headers": self.security_headers,
+            "body_excerpt": self.body_excerpt,
             "down": self.down,
             "dry_run": self.dry_run,
             "error": self.error,
@@ -320,6 +348,13 @@ class ProbePlugin(SaberPlugin):
                 res.cookies = [summary]
 
         res.security_headers = {h: (h in hdrs) for h in SECURITY_HEADERS}
+        # An error body identifies the service class (API JSON error vs
+        # branded HTML frontend — decisive for clients6-style hosts); a 2xx
+        # body is content the probe never keeps.
+        if 200 <= resp.status < 300:
+            res.body_excerpt = None
+        else:
+            res.body_excerpt = _body_excerpt(getattr(resp, "body", "") or "")
         res.verdict, res.auth_kind = classify_verdict(
             res.target, res.status, res.final_url, res.redirected
         )
@@ -340,6 +375,7 @@ class ProbePlugin(SaberPlugin):
                     "tech": res.tech,
                     "cookies": res.cookies,  # names + flags only, never values
                     "security_headers": res.security_headers,
+                    "body_excerpt": res.body_excerpt,
                     "requests_sent": 1,
                     "note": "cookie evidence is a sample: multi Set-Cookie "
                     "headers collapse in the HTTP layer",

@@ -208,6 +208,73 @@ def test_status_server_and_tech_recorded(tmp_path) -> None:
     assert findings[0]["evidence"]["requests_sent"] == 1
 
 
+def test_error_body_excerpt_recorded(tmp_path) -> None:
+    """An error body is the service's fingerprint: a Google clients6 API
+    root answers 404 with a distinctive JSON error, an HTML frontend with
+    a branded page — the difference tells the next move (endpoint hunt vs
+    app surface). Recording it costs nothing extra: probe already has the
+    body in hand from its single GET."""
+    http = FakeHttp(
+        {
+            "https://api.wing.com/": HttpResponse(
+                status=404,
+                url="https://api.wing.com/",
+                body='{"error": {"code": 404, "message": "Not Found"}}',
+                headers={"server": "ESF"},
+            ),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    run(ProbePlugin(http=http, delay_sec=0), ctx, ["api.wing.com"])
+
+    ev = ctx.evidence.findings_for("api.wing.com")[0]["evidence"]
+    assert ev["body_excerpt"].startswith('{"error": {"code": 404')
+
+
+def test_error_body_excerpt_capped_and_collapsed(tmp_path) -> None:
+    """The excerpt is a fingerprint, not a copy: long error bodies are
+    capped at a fixed budget and runs of whitespace collapse so a pretty
+    HTML error page spends its budget on content, not indentation."""
+    long_body = "<html>\n  <body>\n    " + "x" * 2000 + "\n  </body>\n</html>"
+    http = FakeHttp(
+        {
+            "https://api.wing.com/": HttpResponse(
+                status=503,
+                url="https://api.wing.com/",
+                body=long_body,
+                headers={},
+            ),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    run(ProbePlugin(http=http, delay_sec=0), ctx, ["api.wing.com"])
+
+    ev = ctx.evidence.findings_for("api.wing.com")[0]["evidence"]
+    excerpt = ev["body_excerpt"]
+    assert len(excerpt) <= 400
+    assert "\n" not in excerpt
+    assert excerpt.startswith("<html> <body>")
+
+
+def test_success_body_never_recorded(tmp_path) -> None:
+    """A 2xx body is page content — webexplore's domain, not probe's.
+    Recording homepage excerpts would bloat the evidence store with data
+    the probe module was never meant to keep."""
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page(
+                "https://www.wing.com/",
+                headers={"server": "gws"},
+            ),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+
+    ev = ctx.evidence.findings_for("www.wing.com")[0]["evidence"]
+    assert ev["body_excerpt"] is None
+
+
 def test_redirect_destination_recorded(tmp_path) -> None:
     http = FakeHttp(
         {
