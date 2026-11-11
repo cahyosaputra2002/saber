@@ -341,7 +341,9 @@ modules:
   # capture's OWN url must pass the scope gate before any replay.
   # max_requests is a hard planned-requests budget (captures x modes) —
   # a run that would exceed it is refused outright.
-  # modes: origin | authstrip | attacker | preflight | simple
+  # modes: origin | authstrip | attacker | preflight | simple | orignull
+  # (orignull = sandboxed-iframe opaque-origin vector: Origin: null, no
+  # Referer, no auth hash, cookie kept — opt-in, NOT in the default suite)
   sessionrpc:
     sessionrpc_modes: ["origin", "authstrip", "attacker"]
     sessionrpc_evil_origin: "https://evil.example"  # RFC 2606 reserved
@@ -349,3 +351,29 @@ modules:
     sessionrpc_delay_sec: 1.0
     sessionrpc_max_requests: 12
     sessionrpc_captures_dir: "C:\\Users\\you\\AppData\\Local\\Temp\\captures"
+
+  # --- CDP browser capture (phase 7) ---------------------------------------
+  # Harvests replayable AUTHENTICATED requests (https + mutating verb +
+  # Authorization header) from the operator's own browsing session in a
+  # dedicated-test Chrome (cdp_port with --remote-debugging-port). ZERO
+  # crafted requests — the module only navigates pages and observes; the
+  # traffic is identical to manual browsing. Each capture becomes one
+  # cURL file in outdir, consumed by sessionrpc.
+  # outdir is MANDATORY and must live OUTSIDE the repo: capture files
+  # contain live session cookies — the module refuses to run (fail-closed)
+  # before any browsing when outdir is empty.
+  # host_patterns is a capture-intent filter, NOT a security boundary —
+  # every captured url is scope-gated after it (scope gate is final).
+  # When the CDP extraInfo event loses the race (known gap), the Cookie
+  # header is synthesized from Network.getAllCookies with browser
+  # cookie-domain matching; the extraInfo cookie always wins.
+  cdpcapture:
+    cdpcapture_pages: ["https://www.google.com/"]  # hosts become https://
+    cdpcapture_host_patterns: ["*.clients6.google.com"]
+    cdpcapture_cdp_port: 9223
+    cdpcapture_login_cookie: "SAPISID"   # signal the operator finished login
+    cdpcapture_login_domain: "google.com"
+    cdpcapture_login_timeout: 600       # seconds to wait for operator login
+    cdpcapture_capture_timeout: 40      # drain window per page
+    cdpcapture_max_captures: 12         # collection budget (run stops)
+    cdpcapture_outdir: "C:\\Users\\you\\AppData\\Local\\Temp\\captures"

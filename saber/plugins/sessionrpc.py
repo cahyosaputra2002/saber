@@ -34,7 +34,7 @@ from ..core.http import HttpProvider, RealHttp
 from ..core.plugin import ModuleContext, SaberPlugin
 from ..core.registry import registry
 
-MODES = ("origin", "authstrip", "attacker", "preflight", "simple")
+MODES = ("origin", "authstrip", "attacker", "preflight", "simple", "orignull")
 DEFAULT_EVIL_ORIGIN = "https://evil.example"  # RFC 2606 reserved TLD
 DEFAULT_TIMEOUT_SEC = 30
 DEFAULT_DELAY_SEC = 1.0
@@ -104,6 +104,7 @@ def parse_curl(text: str) -> Capture | None:
     headers: dict[str, str] = {}
     body = ""
     method = "GET"
+    explicit_method = False  # -X/--request wins over the --data POST default
     i = 1  # lewati token 'curl' pertama
     while i < len(tokens):
         tok = tokens[i]
@@ -118,7 +119,8 @@ def parse_curl(text: str) -> Capture | None:
             tokens
         ):
             body = tokens[i + 1]
-            method = "POST"
+            if not explicit_method:
+                method = "POST"
             i += 2
             continue
         if tok in ("--compressed", "--insecure", "-k", "-s", "--silent"):
@@ -126,6 +128,7 @@ def parse_curl(text: str) -> Capture | None:
             continue
         if tok in ("-X", "--request") and i + 1 < len(tokens):
             method = tokens[i + 1]
+            explicit_method = True
             i += 2
             continue
         if not tok.startswith("-") and not url:
@@ -220,6 +223,12 @@ def build_request(capture: Capture, mode: str, evil_origin: str) -> PreparedRequ
     simple     - form-POST shape (no custom headers, text/plain): the one
                  path with NO preflight — if this executes, CSRF needs no
                  CORS cooperation whatsoever.
+    orignull   - the sandboxed-iframe vector: Origin: null, no Referer,
+                 no auth hash, cookie kept. An <iframe sandbox> without
+                 allow-same-origin is an opaque origin; SameSite=None
+                 cookies still attach. 2xx = the RPC was executed for
+                 an opaque origin; ACAO echoing "null" + Allow-Credentials
+                 = credentialed read from a sandboxed iframe.
     """
     if mode not in MODES:
         raise ValueError(f"unknown sessionrpc mode: {mode}")
@@ -240,6 +249,19 @@ def build_request(capture: Capture, mode: str, evil_origin: str) -> PreparedRequ
         }
         headers["Origin"] = evil_origin
         headers["Referer"] = evil_origin + "/"
+        return PreparedRequest(capture.method, capture.url, headers, capture.body)
+    if mode == "orignull":
+        # Sandboxed-iframe vector: an <iframe sandbox> without
+        # allow-same-origin is an OPAQUE origin, so the browser sends
+        # `Origin: null` and no Referer; SameSite=None cookies still
+        # attach (cross-site context). An attacker cannot mint an
+        # origin-bound hash, so drop Authorization like the attacker delta.
+        headers = {
+            k: v
+            for k, v in headers.items()
+            if k.lower() not in ("origin", "referer", "authorization")
+        }
+        headers["Origin"] = "null"
         return PreparedRequest(capture.method, capture.url, headers, capture.body)
     if mode == "preflight":
         return PreparedRequest(
@@ -311,6 +333,8 @@ def classify(
       withheld — incidental protection, not a guaranteed one).
     - preflight approving the attacker origin + every non-simple header
       = the browser gate is open; only ACAC withholding stands behind it.
+    - orignull 2xx = executed for an opaque origin (sandboxed iframe);
+      ACAO echoing "null" + ACAC = the full credentialed chain.
     """
     cors = cors_headers(cors)
     allow_origin = cors.get("access-control-allow-origin", "")
@@ -319,13 +343,18 @@ def classify(
     allow_credentials = cors.get("access-control-allow-credentials", "")
 
     c = Classification()
-    c.origin_reflected = bool(allow_origin) and allow_origin == evil_origin
+    if mode == "orignull":
+        # ACAO echoing the literal "null" means the sandboxed-iframe vector
+        # is reflected; evil_origin is irrelevant for this comparison.
+        c.origin_reflected = allow_origin.strip().lower() == "null"
+    else:
+        c.origin_reflected = bool(allow_origin) and allow_origin == evil_origin
     c.credentials_allowed = allow_credentials.lower() == "true"
 
-    if mode in ("authstrip", "attacker"):
+    if mode in ("authstrip", "attacker", "orignull"):
         c.cookie_only_auth = 200 <= status < 300
         c.auth_enforced = status in (401, 403)
-    if mode == "attacker" and 200 <= status < 300:
+    if mode in ("attacker", "orignull") and 200 <= status < 300:
         c.csrf_executable = True
 
     if mode == "preflight":
@@ -345,12 +374,23 @@ def classify(
     parts: list[str] = []
     if c.misconfig_chain:
         parts.append(
-            "reflected ACAO + Allow-Credentials: credentialed cross-origin read"
+            "ACAO echoes Origin: null + Allow-Credentials: credentialed "
+            "read from a sandboxed (opaque-origin) iframe"
+            if mode == "orignull"
+            else "reflected ACAO + Allow-Credentials: credentialed cross-origin read"
         )
     elif c.origin_reflected:
-        parts.append("ACAO reflects arbitrary origin")
+        parts.append(
+            "ACAO reflects Origin: null"
+            if mode == "orignull"
+            else "ACAO reflects arbitrary origin"
+        )
     if c.csrf_executable:
-        parts.append("authenticated request executed for attacker origin")
+        parts.append(
+            "authenticated request executed for opaque origin"
+            if mode == "orignull"
+            else "authenticated request executed for attacker origin"
+        )
     if c.cookie_only_auth:
         parts.append("cookie-only auth accepted (auth header not enforced)")
     if c.auth_enforced:

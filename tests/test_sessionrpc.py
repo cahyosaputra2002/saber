@@ -716,3 +716,86 @@ def test_registered_in_registry() -> None:
 
     assert "sessionrpc" in registry.names()
     assert registry.get("sessionrpc").risk_level == "exploit"
+
+
+# ---------- mode: orignull (sandboxed-iframe / opaque-origin vector) ----------
+
+
+def test_build_request_orignull_sets_opaque_origin_and_drops_referer_and_auth() -> None:
+    cap = parse_curl(sample_curl())
+    pre = build_request(cap, "orignull", DEFAULT_EVIL_ORIGIN)
+    # an <iframe sandbox> (no allow-same-origin) is an opaque origin: the
+    # browser sends `Origin: null`, no Referer, SameSite=None cookies attach
+    # (cross-site context), and the attacker cannot mint an origin-bound hash.
+    assert pre.headers["Origin"] == "null"
+    assert "Referer" not in pre.headers
+    assert "Authorization" not in pre.headers
+    assert "Cookie" in pre.headers
+    assert pre.method == "POST"
+
+
+def test_classify_orignull_2xx_is_csrf_executable_for_opaque_origin() -> None:
+    c = classify(
+        "orignull",
+        200,
+        _cors(**{"Access-Control-Allow-Origin": "null"}),
+        DEFAULT_EVIL_ORIGIN,
+        "POST",
+        [],
+    )
+    assert c.csrf_executable is True
+    assert c.origin_reflected is True  # ACAO echoes the literal "null"
+
+
+def test_classify_orignull_reflected_null_with_acac_is_misconfig_chain() -> None:
+    c = classify(
+        "orignull",
+        200,
+        _cors(
+            **{
+                "Access-Control-Allow-Origin": "null",
+                "Access-Control-Allow-Credentials": "true",
+            }
+        ),
+        DEFAULT_EVIL_ORIGIN,
+        "POST",
+        ["content-type"],
+    )
+    # the full sandboxed-iframe chain: credentialed read from an opaque origin
+    assert c.origin_reflected is True
+    assert c.credentials_allowed is True
+    assert c.misconfig_chain is True
+
+
+def test_classify_orignull_not_reflected_null_flags_nothing() -> None:
+    c = classify(
+        "orignull",
+        200,
+        _cors(**{"Access-Control-Allow-Origin": "https://www.wing.com"}),
+        DEFAULT_EVIL_ORIGIN,
+        "POST",
+        [],
+    )
+    assert c.origin_reflected is False
+    assert c.misconfig_chain is False
+
+
+def test_run_orignull_mode_finds_opaque_origin_chain(tmp_path) -> None:
+    cap = write_capture(tmp_path)
+    http = FakeReplayHttp(
+        {
+            ("POST", CAPTURE_URL): ok(
+                CAPTURE_URL,
+                200,
+                {
+                    "Access-Control-Allow-Origin": "null",
+                    "Access-Control-Allow-Credentials": "true",
+                },
+            )
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = SessionRpcPlugin(http=http, modes=["orignull"], delay_sec=0).run([cap], ctx)
+    fs = findings(ctx)
+    assert any(f["severity"] == "medium" for f in fs)
+    assert out["requests_sent"] == 1

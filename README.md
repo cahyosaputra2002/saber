@@ -17,7 +17,9 @@ gobuster, webexplore, xray, ghrecon, sqlmap, php2shell, capture (tshark),
 mimikatz, and burp (Burp Suite Pro REST API), plus pure-Python modules ctlogs,
 probe, rdns, routeros, wpauth, wpa, hashcrack, webverify, wireless,
 accesscontrol, and a WSL2 bridge for hydra — each wrapped as a scope-gated
-plugin with the same `risk_level` contract and hermetic tests.
+plugin with the same `risk_level` contract and hermetic tests. The Google VRP
+engagement Fase 7 added `sessionrpc` (authenticated single-delta replay +
+CORS classification) and `cdpcapture` (browser-session harvest via CDP).
 
 | `saber/plugins/exploit.py` | Metasploit orchestration via msfrpcd — launch modules, collect sessions, run post-ex commands |
 | `saber/core/msf.py` | Injectable Metasploit RPC client (pymetasploit3), fail-fast on daemon down |
@@ -214,7 +216,8 @@ accidentally ships):
 | `webverify` | none | pure-Python non-destructive PoC verification (SQLi error/boolean/time, reflected XSS, CMDi, LFI, open redirect) — port dari tooltest |
 | `wireless` | netsh (Windows) | read-only WiFi site survey: interfaces, nearby networks (OPEN/WEP flagged), saved profiles |
 | `accesscontrol` | none | pure-Python broken access control / IDOR audit: unauthenticated resource fetch, object-reference tampering (id+-1, uuid swap), admin-path vertical probe with soft-404 control — session cookie via env var only |
-| `sessionrpc` | none | pure-Python authenticated single-delta replay of cURL captures (origin/authstrip/attacker/preflight/simple) with CORS/auth classification — born from the Google VRP engagement Fase 7; response bodies never recorded, hard request budget, scope-gated on the capture's own URL |
+| `sessionrpc` | none | pure-Python authenticated single-delta replay of cURL captures (origin/authstrip/attacker/preflight/simple/orignull) with CORS/auth classification — born from the Google VRP engagement Fase 7; response bodies never recorded, hard request budget, scope-gated on the capture's own URL; `orignull` = sandboxed-iframe opaque-origin vector |
+| `cdpcapture` | websocket-client | pure-Python browser-session harvest via Chrome DevTools Protocol: navigates pages in the operator's dedicated test Chrome (0 crafted requests — observation of normal browsing), captures replayable authenticated RPC requests as cURL files, synthesizes the Cookie header from `Network.getAllCookies` when the extraInfo event loses the CDP race. Companion producer for `sessionrpc` — born from the same engagement |
 | `hydra` | THC-Hydra | **WSL2** — no Windows build exists; `sudo apt install -y hydra` inside WSL once. The committed `tools/hydra/hydra_wsl.py` bridge runs it from Windows (wordlist paths remapped to `/mnt/…`) |
 | `capture` | tshark 4.4 | Wireshark portable build extracted into `tools/wireshark` (no install); needs Npcap + admin at runtime |
 | `mimikatz` | mimikatz | **manual** — Defender quarantines the archive on download. Fetch it yourself and set `modules.mimikatz.binary` |

@@ -238,6 +238,26 @@ DEFAULT_CONFIG = {
             "max_requests": 12,
             "captures_dir": "",
         },
+        # --- cdpcapture (authenticated request harvesting from a live ---
+        # operator session; born from the VRP engagement Tahap 1) -------
+        # pages = page URLs to browse (bare hosts become https://);
+        # host_patterns = which request hosts are worth capturing
+        # (wildcard = subdomains only); login_cookie/login_domain = the
+        # signal that the operator finished logging into the dedicated
+        # test account; max_captures = collection budget; outdir MUST be
+        # set — capture files contain live session cookies and are never
+        # written to a default location (fail-closed).
+        "cdpcapture": {
+            "pages": [],
+            "host_patterns": ["*.clients6.google.com"],
+            "cdp_port": 9223,
+            "login_cookie": "SAPISID",
+            "login_domain": "google.com",
+            "login_timeout": 600,
+            "capture_timeout": 40,
+            "max_captures": 12,
+            "outdir": "",
+        },
     },
 }
 
@@ -401,6 +421,21 @@ class GuardrailConfig:
     sessionrpc_delay_sec: float = 1.0
     sessionrpc_max_requests: int = 12
     sessionrpc_captures_dir: str = ""
+    # --- cdpcapture (browser session capture via Chrome DevTools Protocol) --
+    # Mirror of DEFAULT_CONFIG["modules"]["cdpcapture"]; load_config maps
+    # yaml into these. outdir stays "" by default: captures hold live
+    # session cookies and must never default into a repo/CWD.
+    cdpcapture_pages: list = field(default_factory=list)
+    cdpcapture_host_patterns: list = field(
+        default_factory=lambda: ["*.clients6.google.com"]
+    )
+    cdpcapture_cdp_port: int = 9223
+    cdpcapture_login_cookie: str = "SAPISID"
+    cdpcapture_login_domain: str = "google.com"
+    cdpcapture_login_timeout: int = 600
+    cdpcapture_capture_timeout: int = 40
+    cdpcapture_max_captures: int = 12
+    cdpcapture_outdir: str = ""
 
     def warnings(self) -> list[str]:
         """Soft warnings shown at startup. Empty when all defaults are kept."""
@@ -479,6 +514,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     ctlogs_mod = mods.get("ctlogs") or {}
     probe_mod = mods.get("probe") or {}
     sessionrpc_mod = mods.get("sessionrpc") or {}
+    cdpcapture_mod = mods.get("cdpcapture") or {}
 
     return GuardrailConfig(
         enabled=bool(
@@ -1045,6 +1081,57 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
             sessionrpc_mod.get(
                 "captures_dir",
                 DEFAULT_CONFIG["modules"]["sessionrpc"]["captures_dir"],
+            )
+        ),
+        cdpcapture_pages=list(
+            cdpcapture_mod.get(
+                "pages", DEFAULT_CONFIG["modules"]["cdpcapture"]["pages"]
+            )
+        ),
+        cdpcapture_host_patterns=list(
+            cdpcapture_mod.get(
+                "host_patterns",
+                DEFAULT_CONFIG["modules"]["cdpcapture"]["host_patterns"],
+            )
+        ),
+        cdpcapture_cdp_port=int(
+            cdpcapture_mod.get(
+                "cdp_port", DEFAULT_CONFIG["modules"]["cdpcapture"]["cdp_port"]
+            )
+        ),
+        cdpcapture_login_cookie=str(
+            cdpcapture_mod.get(
+                "login_cookie",
+                DEFAULT_CONFIG["modules"]["cdpcapture"]["login_cookie"],
+            )
+        ),
+        cdpcapture_login_domain=str(
+            cdpcapture_mod.get(
+                "login_domain",
+                DEFAULT_CONFIG["modules"]["cdpcapture"]["login_domain"],
+            )
+        ),
+        cdpcapture_login_timeout=int(
+            cdpcapture_mod.get(
+                "login_timeout",
+                DEFAULT_CONFIG["modules"]["cdpcapture"]["login_timeout"],
+            )
+        ),
+        cdpcapture_capture_timeout=int(
+            cdpcapture_mod.get(
+                "capture_timeout",
+                DEFAULT_CONFIG["modules"]["cdpcapture"]["capture_timeout"],
+            )
+        ),
+        cdpcapture_max_captures=int(
+            cdpcapture_mod.get(
+                "max_captures",
+                DEFAULT_CONFIG["modules"]["cdpcapture"]["max_captures"],
+            )
+        ),
+        cdpcapture_outdir=str(
+            cdpcapture_mod.get(
+                "outdir", DEFAULT_CONFIG["modules"]["cdpcapture"]["outdir"]
             )
         ),
     )

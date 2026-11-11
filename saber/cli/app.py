@@ -55,6 +55,7 @@ _MODULES = [
     "saber.plugins.wireless",
     "saber.plugins.accesscontrol",
     "saber.plugins.sessionrpc",
+    "saber.plugins.cdpcapture",
 ]
 
 
@@ -248,6 +249,15 @@ def scan(
                 )
                 if not res.get("dry_run"):
                     typer.echo(f"      {summary}")
+            elif "cookie_source" in res:  # cdpcapture
+                typer.echo(
+                    f"    {res['capture']}: {res['method']} {res['url']}"
+                    f" -> status={res['status']}"
+                    f" cookies={res['cookie_source']}"
+                )
+                typer.echo(f"      capture file: {res['file']}")
+            elif "page" in res and res.get("dry_run"):  # cdpcapture plan
+                typer.echo(f"    [plan] browse {res['page']} (harvest + capture)")
             elif "status" in res:  # probe
                 redirect = f" -> {res['final_url']}" if res.get("redirected") else ""
                 kind = f":{res['auth_kind']}" if res.get("auth_kind") else ""

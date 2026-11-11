@@ -57,7 +57,7 @@ python -m saber scan 10.10.14.1 --scope-file ../saber-engagements/myclient/scope
 | `--yes` / `--no-yes` | `no-yes` | Auto-confirm setiap exploit (guardrail SOFT) |
 
 Setiap modul punya `risk_level`: `passive` (recon, triage, ghrecon, rdns), `active`
-(vulnscan, nmap, nikto, gobuster, webexplore, xray, capture, burp, routeros), `exploit`
+(vulnscan, nmap, nikto, gobuster, webexplore, xray, capture, cdpcapture, burp, routeros), `exploit`
 (exploit, sqlmap, hydra, mimikatz, sessionrpc). Hasil direkam ke evidence database (`--db`, default `saber.db` di CWD — audit log append-only
 + sha256 hash).
 
@@ -150,6 +150,8 @@ target, dan perintah laporan — evidence/secret tidak pernah masuk chat.
 | `rdns` | passive | Reverse-DNS enrichment: hostname per IP/CIDR via ip.thc.org | tidak ada (query ke ip.thc.org) |
 | `ctlogs` | passive | Enumerasi subdomain dari Certificate Transparency (crt.sh) + suffix-filter anti-typosquat | tidak ada (query ke crt.sh) |
 | `probe` | active | First touch HTTP: **tepat 1 GET per target** — status, redirect, server tech, cookie flags, security headers, body error non-2xx (excerpt) | tidak ada |
+| `sessionrpc` | exploit | Replay terotentikasi delta-tunggal dari capture cURL: 1 modifikasi per mode (origin/authstrip/attacker/preflight/simple/orignull), klasifikasi CORS dari status + header saja, budget keras fail-closed | capture cURL (berisi sesi) |
+| `cdpcapture` | active | Panen request terotentikasi dari sesi browser operator via CDP: navigasi halaman (0 crafted request — observasi browsing biasa), capture RPC yang replayable sebagai file cURL, sintesis Cookie dari getAllCookies saat race extraInfo | `websocket-client` + Chrome dgn `--remote-debugging-port` |
 
 ### `recon`
 
@@ -817,6 +819,7 @@ cookie-only, cookie SameSite=None — 8 crafted request pada akun sendiri).
 | `attacker` | Origin+Referer jahat konsisten, tanpa hash, cookie tetap | apakah request terotentikasi dieksekusi untuk origin penyerang? |
 | `preflight` | OPTIONS murni header CORS | apakah gerbang preflight mengizinkan fetch penyerang (method + header kustom)? |
 | `simple` | form-POST (tanpa header kustom, `text/plain`) | apakah CSRF bisa terjadi tanpa bantuan CORS sama sekali? |
+| `orignull` | `Origin: null`, tanpa Referer, tanpa hash, cookie tetap | apakah RPC dieksekusi untuk origin opaque (iframe bersandbox)? Ada ACAO yang memantulkan `null` + Allow-Credentials? (opt-in; tidak ada di default modes) |
 
 **Pengaman yang melekat:** URL di dalam capture sendiri harus lolos
 scope gate — capture dari engagement lain tidak akan diterbangkan ke
@@ -849,6 +852,62 @@ python -m saber scan www.wing.com --modules sessionrpc --dry-run   # lihat renca
 python -m saber scan www.wing.com --modules sessionrpc --yes        # jalankan replay
 ```
 
+### `cdpcapture`
+
+Panen request terotentikasi dari **sesi browser operator sendiri** lewat
+Chrome DevTools Protocol. Lahir dari engagement Google VRP (Fase 7, Tahap 1):
+permukaan yang menentukan (RPC internal terotentikasi) tidak terlihat oleh
+recon manapun karena hanya menjawab saat login — modul ini mengubah browsing
+biasa operator menjadi capture yang bisa diuji oleh `sessionrpc`.
+
+**Alur kerja (0 crafted request — murni observasi):**
+
+1. Operator meluncurkan Chrome profil dedicated test dengan
+   `--remote-debugging-port=9223` dan login ke akun sendiri (modul menunggu
+   deteksi cookie `login_cookie` di `login_domain`; timeout `login_timeout`).
+2. Modul menavigasi `pages` (URL halaman; host telanjang jadi `https://host`)
+   dengan traffic yang **sama persis dengan browsing manual** — tidak ada
+   request tambahan yang diciptakan modul ini.
+3. Setiap request yang (a) https, (b) mutating verb (POST/PUT/PATCH/DELETE),
+   (c) membawa header `Authorization` = **replayable authenticated request**;
+   ditangkap sebagai satu file cURL. Preflight OPTIONS dan GET tidak pernah
+   ditangkap.
+4. Saat event `requestWillBeSentExtraInfo` kalah race (bug CDP dikenal yang
+   pernah menghilangkan header Cookie dari capture ogads-pa di engagement),
+   Cookie **disintesis** dari `Network.getAllCookies` dengan aturan domain
+   cookie browser (domain-tree untuk cookie berawalan titik, host-only untuk
+   domain telanjang). Cookie dari extraInfo selalu menang atas sintesis —
+   tidak ada overwrite diam-diam.
+
+**Pengaman yang melekat:** `cdpcapture_outdir` wajib diisi — capture berisi
+**cookie sesi hidup** dan tidak pernah ditulis ke default repo/CWD
+(fail-closed: run ditolak sebelum browsing dimulai). Setiap URL yang ditangkap
+di-scope-gate **setelah** filter `host_patterns` — scope gate adalah batas
+akhir, pola tangkap bukan batas keamanan. `max_captures` menghentikan
+koleksi (run berhenti, bukan dipotong diam-diam). Setiap capture dicatat ke
+audit log + evidence (severity info, **tanpa nilai header** — file capture
+yang memegang sesi). Modul `active` risk: browser mengirim request halaman
+seperti browsing manual, jadi tetap butuh engagement scope.
+
+Config: `modules.cdpcapture` — `pages` (daftar URL halaman; host telanjang
+jadi `https://host`), `host_patterns` (`*.clients6.google.com` — pola
+tangkap, bukan scope gate), `cdp_port` (9223), `login_cookie` (SAPISID),
+`login_domain` (google.com), `login_timeout` (600s), `capture_timeout` (40s
+window per halaman), `max_captures` (12), `outdir` (`""` — wajib diisi,
+simpan di luar repo).
+
+```bash
+# Chrome profil dedicated test (sekali per sesi):
+#   chrome --remote-debugging-port=9223 --user-data-dir=<profile dedicated test>
+python -m saber scan www.wing.com --modules cdpcapture --dry-run   # lihat rencana
+python -m saber scan www.wing.com --modules cdpcapture              # panen capture
+python -m saber scan www.wing.com --modules sessionrpc              # uji capture
+```
+
+Dependency: `websocket-client` (lihat README; di-import lazily sehingga
+core saber tetap berjalan tanpa dependency ini — hanya modul cdpcapture
+yang membutuhkannya).
+
 ## Bentuk target yang diterima
 
 Scope gate (dan semua modul) menerima bentuk berikut:
@@ -865,6 +924,7 @@ Scope gate (dan semua modul) menerima bentuk berikut:
 | CIDR | `10.10.14.0/24` | auto-expand jadi 254 host (skip `.0`/`.255`) |
 | GitHub owner | `github.com/acme` | **hanya ghrecon** — bukan hostname |
 | File capture | `C:\captures\rpc.sh` | **hanya sessionrpc (pemakaian programatik)** — path ke capture cURL (folder = semua `*.sh`); lewat CLI, target = host dan capture diambil dari `sessionrpc_captures_dir`; URL di dalam capture yang di-scope-gate |
+| Halaman browser | `www.wing.com` / `https://www.wing.com/` | **cdpcapture** — host telanjang jadi `https://host`; navigasi + panen request terotentikasi dari sesi Chrome operator |
 
 **Bare host (tanpa scheme):** modul web (vulnscan, nikto, xray, webexplore)
 mem-probe wire dulu — https kalau 443 menerima TLS, else http kalau 80
