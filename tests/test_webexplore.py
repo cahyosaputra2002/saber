@@ -409,6 +409,10 @@ def test_robots_and_sitemap_are_parsed(ctx: ModuleContext) -> None:
     ][0]
     assert robots["evidence"]["disallow_entries"] == 1
     assert robots["evidence"]["sitemap_present"] is True
+    # the paths themselves are the intel: a site declaring "do not crawl" is
+    # marking its interesting surface, and a count alone cannot seed further
+    # work (support.google.com carries 7 such entries)
+    assert robots["evidence"]["disallow_paths"] == ["/admin"]
 
 
 def test_findings_land_in_evidence_store(ctx: ModuleContext, tmp_path) -> None:

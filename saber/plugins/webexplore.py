@@ -470,6 +470,9 @@ class WebExplorePlugin(SaberPlugin):
                 "url": url,
                 "status": status,
                 "disallow_entries": len(disallow),
+                # Paths, not just a count: "do not crawl" marks interesting
+                # surface, and the paths seed further recon.
+                "disallow_paths": disallow,
                 "sitemap_present": bool(sitemaps),
             },
         )
