@@ -288,6 +288,16 @@ sering bersembunyi (mis. widget chat support Google di
 cross-host juga di-skip namun tercatat (`cross_host.skipped`). Tambahan ini
 laik di-panen pasif: rekaman referensi eksternal tanpa pernah mengambilnya.
 
+**JS intel harvesting**: body JavaScript se-host yang sudah di-fetch crawl
+dibaca untuk intel recon — kunci API Google (`AIzaSy…`, finding
+`js intel: google_api_key`), host `*.clients6.google.com` (alias API
+internal Google yang menerima cookie login google.com — kelas bug VRP
+$14.337–$148.000: realtimesupport, firefly, StubZero, eldar), host
+`*.googleapis.com`, dan nama RPC `google.internal.*` (pola proto-leak
+Brutecat). Tidak ada request tambahan — body sudah ada di tangan crawler;
+robots.txt finding juga menyimpan path disallow (`disallow_paths`), bukan
+hanya jumlahnya.
+
 ```bash
 python -m saber scan 10.10.14.1 --modules webexplore
 ```

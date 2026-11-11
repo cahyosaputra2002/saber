@@ -302,6 +302,57 @@ def test_iframe_srcs_are_audited_never_fetched(ctx: ModuleContext) -> None:
     assert all(not d["url"].startswith("javascript:") for d in iframes)
 
 
+JS_INTEL_BODY = """var config = {
+  apiKey: "AIzaSyAP9Wa9ATduqP-sOu3NFacCRoqYfPck4_o",
+  chat: "https://realtimesupport.clients6.google.com/v2/changes:list",
+  rpc: "google.internal.realtimesupport.v2.ChangeService2",
+  api: "https://firefly-pa.googleapis.com/$rpc/StudioManagement"
+};
+"""
+
+
+def test_js_body_intel_is_harvested(ctx: ModuleContext) -> None:
+    """A crawled same-host JS body is public recon material: Google VRP bugs
+    worth $14k-$148k were found by reading exactly this surface — API keys
+    (Dalton's realtimesupport key), clients6 google.com hosts (the internal
+    API alias), googleapis endpoints, and google.internal.* RPC names
+    (Brutecat's proto-leak class). The crawler already fetches the body;
+    this harvests the intel without a single extra request."""
+    http = FakeHttp(_site(**{f"{BASE}/static/app.js": (200, JS_INTEL_BODY, {})}))
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    findings = [
+        f for f in ctx.evidence.findings_for(BASE) if f["title"].startswith("js intel")
+    ]
+    kinds = {f["title"].split(": ", 1)[1] for f in findings}
+    assert "google_api_key" in kinds
+    assert "clients6_host" in kinds
+    assert "google_internal_rpc" in kinds
+    assert "googleapis_host" in kinds
+    key = [f for f in findings if f["title"].endswith("google_api_key")][0]
+    assert key["evidence"]["values"] == ["AIzaSyAP9Wa9ATduqP-sOu3NFacCRoqYfPck4_o"]
+    clients6 = [f for f in findings if f["title"].endswith("clients6_host")][0]
+    assert clients6["evidence"]["values"] == [
+        "https://realtimesupport.clients6.google.com"
+    ]
+
+
+def test_js_intel_not_injected_into_findings_of_html_pages(
+    ctx: ModuleContext,
+) -> None:
+    """An HTML page with a literal 'google.internal.foo' string is not a JS
+    body — the harvest targets fetched JavaScript, not markup the crawler
+    already parses structurally."""
+    http = FakeHttp(_site(**{BASE: (200, "<html>google.internal.foo</html>", {})}))
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    assert not any(
+        f["title"].startswith("js intel") for f in ctx.evidence.findings_for(BASE)
+    )
+
+
 def test_endpoints_are_deduplicated(ctx: ModuleContext) -> None:
     """Two links to /contact with different queries = one endpoint."""
     http = FakeHttp(_site())
