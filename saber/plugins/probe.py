@@ -145,6 +145,21 @@ def _host_of(target: str) -> str:
     return s.split(":", 1)[0].strip(".")
 
 
+def _target_url(target: str) -> str | None:
+    """The URL probe will GET once. A target given as a full https URL is
+    honored as given — scheme, host AND path — because the decisive canary
+    on an internal API host lives at a specific path (e.g. /$rpc/...);
+    probing that target's host root instead would answer a different
+    question. A bare host keeps the host-root contract. Non-https schemes
+    are refused: probe never widens into an arbitrary-scheme fetcher."""
+    t = (target or "").strip()
+    if "://" not in t:
+        return f"https://{_host_of(t)}/"
+    if t.lower().startswith("https://"):
+        return t
+    return None
+
+
 # Auth-wall signatures on the FOLLOWED url. The URL outranks status: Google's
 # SSO redirects (corp login, uberproxy, accounts sign-in) land with a plain
 # 200 after following, so a status-based rule would classify them as apps.
@@ -273,7 +288,15 @@ class ProbePlugin(SaberPlugin):
                 )
                 continue
 
-            url = f"https://{_host_of(target)}/"
+            url = _target_url(target)
+            if url is None:
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="target.skipped",
+                    target=target,
+                    detail={"reason": "non-https scheme (probe speaks https only)"},
+                )
+                continue
 
             if ctx.dry_run:
                 ctx.evidence.audit(

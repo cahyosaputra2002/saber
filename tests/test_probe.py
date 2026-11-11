@@ -140,6 +140,50 @@ def test_exactly_one_request_per_target(tmp_path) -> None:
     assert "probe.request" in audit_actions(ctx)
 
 
+def test_url_target_probes_that_path(tmp_path) -> None:
+    """A target given as a full https URL is probed AT that path, not at
+    the host root: the canary GET that decides whether an internal RPC
+    endpoint (/$rpc/..., /v1/...) exposes anything lives at a specific
+    path. Bare hosts keep the host-root contract. Still exactly one GET
+    per target either way."""
+    url = "https://api.wing.com/$rpc/wing.internal.v1/Svc/Get"
+    http = FakeHttp(
+        {
+            url: HttpResponse(
+                status=404, url=url, body='{"error": {"code": 404}}', headers={}
+            ),
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, [url])
+
+    assert [c["url"] for c in http.calls] == [url]
+    assert out["results"][0]["url"] == url
+    assert out["results"][0]["status"] == 404
+    assert ctx.evidence.findings_for(url)
+    # A bare-host run against the same host still probes the root.
+    http2 = FakeHttp({"https://api.wing.com/": ok_page("https://api.wing.com/")})
+    ctx2 = make_ctx(tmp_path, ["*.wing.com"])
+    run(ProbePlugin(http=http2, delay_sec=0), ctx2, ["api.wing.com"])
+    assert [c["url"] for c in http2.calls] == ["https://api.wing.com/"]
+
+
+def test_non_https_scheme_target_skipped(tmp_path) -> None:
+    """Probe speaks https only: an explicit non-https URL target is
+    skipped with an audit row, never fetched. ftp/file/http schemes must
+    not turn the one-GET-module into an arbitrary-scheme fetcher."""
+    http = RaisingHttp()
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(
+        ProbePlugin(http=http, delay_sec=0),
+        ctx,
+        ["ftp://wing.com/x", "http://api.wing.com/"],
+    )
+
+    assert out["results"] == []
+    assert "target.skipped" in audit_actions(ctx)
+
+
 def test_http_error_status_is_alive_not_down(tmp_path) -> None:
     """RealHttp sets error="HTTP 404" on HTTPError, but a server answering
     404/503 is alive — only a transport failure (status 0) counts as down."""

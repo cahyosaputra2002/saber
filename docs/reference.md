@@ -768,6 +768,13 @@ HTML generik, dan kebijakan CORS yang dilayankan (origin ter-refleksi +
 `Access-Control-Allow-Credentials: true` = kelas miskonfigurasi
 cross-origin read) — semuanya dari GET tunggal yang sudah dikirim.
 
+**Target berupa URL https penuh dihormati path-nya**: target
+`https://api.wing.com/$rpc/...` di-GET persis di path itu (tetap satu
+GET — canary pada endpoint internal), sedangkan bare host tetap
+di-probe di root host-nya. Skema non-https (http/ftp/file) ditolak dengan
+audit `target.skipped` — probe tidak pernah melebar jadi fetcher skema
+arbiter.
+
 Delay antar host adalah **fitur compliance, bukan keterbatasan**: sebuah run
 tidak boleh men-degrade layanan yang bukan miliknya. Saat scope file cuma
 mencantumkan domain in-scope beserta rate-limit yang disiplin, modul ini adalah
