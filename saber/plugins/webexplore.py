@@ -106,6 +106,7 @@ class _PageParser(HTMLParser):
         self.forms: list[dict[str, Any]] = []
         self.scripts: list[str] = []
         self.styles: list[str] = []
+        self.iframes: list[str] = []
         self.comments: list[str] = []
         self._form: dict[str, Any] | None = None
 
@@ -140,6 +141,9 @@ class _PageParser(HTMLParser):
         elif tag == "link":
             if a.get("href"):
                 self.styles.append(a["href"])
+        elif tag == "iframe":
+            if a.get("src"):
+                self.iframes.append(a["src"])
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "form":
@@ -377,6 +381,36 @@ class WebExplorePlugin(SaberPlugin):
                     },
                 )
 
+    def _harvest_iframes(
+        self,
+        url: str,
+        parser: _PageParser,
+        ctx: ModuleContext,
+        target: str,
+        base_url: str,
+    ) -> None:
+        """Iframes embed whole applications: never crawl into them, but their
+        src is recon intel — Google's support chat widget, for instance, is an
+        iframe on clients6.google.com, the surface of a real $14,337 VRP bug.
+        Record the resolved src (http/https only) with a cross-host flag."""
+        for src in parser.iframes:
+            absolute = urljoin(url, src)
+            try:
+                parts = urlsplit(absolute)
+            except ValueError:
+                continue
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                continue
+            ctx.evidence.audit(
+                actor=self.name,
+                action="webexplore.iframe",
+                target=target,
+                detail={
+                    "url": absolute,
+                    "cross_host": not _same_host(absolute, base_url),
+                },
+            )
+
     def _harvest_comments(
         self,
         url: str,
@@ -554,6 +588,7 @@ class WebExplorePlugin(SaberPlugin):
             return
 
         self._harvest_links(url, depth, base_url, parser, ctx, target, state)
+        self._harvest_iframes(url, parser, ctx, target, base_url)
         self._harvest_comments(url, parser, ctx, target, state)
 
     # ---------- crawl ----------

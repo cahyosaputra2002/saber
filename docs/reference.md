@@ -280,6 +280,14 @@ dijeda `webexplore_delay_sec` (default 1.0 detik — maksimum ~60 request per
 menit; 0 = tanpa jeda) sesuai kontrak compliance `probe`: crawl tidak boleh
 membebani layanan yang bukan milik kita.
 
+`<iframe src>` **tidak pernah di-crawl** (iframe = aplikasi terpisah), tetapi
+URL-nya **direkam di audit log** (`webexplore.iframe`, dengan flag
+`cross_host`) — iframe adalah tempat widget pihak ketiga/host API internal
+sering bersembunyi (mis. widget chat support Google di
+`realtimesupport.clients6.google.com` — permukaan bug VRP $14.337); link
+cross-host juga di-skip namun tercatat (`cross_host.skipped`). Tambahan ini
+laik di-panen pasif: rekaman referensi eksternal tanpa pernah mengambilnya.
+
 ```bash
 python -m saber scan 10.10.14.1 --modules webexplore
 ```

@@ -265,6 +265,43 @@ def test_cross_host_link_is_not_fetched(ctx: ModuleContext) -> None:
     assert any(r[0] == "cross_host.skipped" for r in audit)
 
 
+IFRAME_HTML = """<!DOCTYPE html>
+<html><body>
+  <iframe src="https://realtimesupport.clients6.google.com/static/proxy.html"></iframe>
+  <iframe src="/local/embed"></iframe>
+  <iframe src="javascript:void(0)"></iframe>
+</body></html>
+"""
+
+
+def test_iframe_srcs_are_audited_never_fetched(ctx: ModuleContext) -> None:
+    """Iframes embed whole applications — the crawler never crawls into them,
+    but their src URLs are recon gold: Google's support chat widget lives in
+    an iframe on clients6.google.com (the $14,337 realtimesupport bug class),
+    and webexplore used to be blind to iframes entirely. The resolved src is
+    recorded in the audit log (with a cross-host flag); nothing is fetched,
+    and non-http schemes (javascript:) are ignored."""
+    http = FakeHttp(_site(**{f"{BASE}/embed": (200, IFRAME_HTML, {})}))
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE + "/embed"], ctx)
+
+    assert not any("clients6" in u for u in http.gets)
+    assert f"{BASE}/local/embed" not in http.gets
+    rows = ctx.evidence._conn.execute(
+        "SELECT detail FROM audit_log WHERE action='webexplore.iframe'"
+    ).fetchall()
+    iframes = [json.loads(r[0]) for r in rows]
+    assert any(
+        d["url"] == "https://realtimesupport.clients6.google.com/static/proxy.html"
+        and d["cross_host"] is True
+        for d in iframes
+    )
+    assert any(
+        d["url"] == f"{BASE}/local/embed" and d["cross_host"] is False for d in iframes
+    )
+    assert all(not d["url"].startswith("javascript:") for d in iframes)
+
+
 def test_endpoints_are_deduplicated(ctx: ModuleContext) -> None:
     """Two links to /contact with different queries = one endpoint."""
     http = FakeHttp(_site())
