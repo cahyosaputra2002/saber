@@ -66,6 +66,8 @@ class ProbeResult:
     down: bool = False
     dry_run: bool = False
     error: str = ""
+    verdict: str = ""
+    auth_kind: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -81,6 +83,8 @@ class ProbeResult:
             "down": self.down,
             "dry_run": self.dry_run,
             "error": self.error,
+            "verdict": self.verdict,
+            "auth_kind": self.auth_kind,
         }
 
 
@@ -93,6 +97,54 @@ def _host_of(target: str) -> str:
     if "@" in s:
         s = s.rsplit("@", 1)[-1]
     return s.split(":", 1)[0].strip(".")
+
+
+# Auth-wall signatures on the FOLLOWED url. The URL outranks status: Google's
+# SSO redirects (corp login, uberproxy, accounts sign-in) land with a plain
+# 200 after following, so a status-based rule would classify them as apps.
+_AUTH_WALL_SIGNS: tuple[tuple[str, str], ...] = (
+    ("login.corp.google.com", "corp"),
+    ("/uberproxy/", "uberproxy"),
+    ("accounts.google.com/v3/signin", "accounts"),
+    ("accounts.google.com/servicelogin", "accounts"),
+)
+
+
+def classify_verdict(
+    target: str,
+    status: int | str,
+    final_url: str = "",
+    redirected: bool = False,
+    down: bool = False,
+) -> tuple[str, str]:
+    """Best-effort verdict for one probe row: (verdict, auth_kind).
+
+    Engagement data shows the dominant outcomes are the Google SSO walls —
+    login.corp.google.com (corp SSO), uberproxy, and the accounts.google.com
+    sign-in flows — whose followed status is often a plain 200. So the URL
+    signature is checked before status ranges. Everything else falls back
+    to status, then to redirect direction (same host = internal).
+    """
+    if down:
+        return "down", ""
+    lowered = (final_url or "").lower()
+    for sign, kind in _AUTH_WALL_SIGNS:
+        if sign in lowered:
+            return "auth_wall", kind
+    if status in (401, 403):
+        return "auth_required", ""
+    if status == 404:
+        return "not_found", ""
+    if isinstance(status, int) and 500 <= status <= 599:
+        return "error", ""
+    # A cross-host landing page is an external redirect even when the caller
+    # did not set the flag: the URL itself is the evidence. Same host with
+    # the flag set is an internal hop (login page, canonicalization).
+    if _host_of(final_url) and _host_of(final_url) != _host_of(target):
+        return "redirect_external", ""
+    if redirected:
+        return "redirect_internal", ""
+    return "live_app", ""
 
 
 def _tech_hints(hdrs: dict[str, str]) -> list[str]:
@@ -223,6 +275,7 @@ class ProbePlugin(SaberPlugin):
             # server is ALIVE; the audit trail keeps the status either way.
             res.down = True
             res.error = resp.error or "connection failed"
+            res.verdict = "down"
             ctx.evidence.audit(
                 actor=self.name,
                 action="probe.down",
@@ -248,6 +301,9 @@ class ProbePlugin(SaberPlugin):
                 res.cookies = [summary]
 
         res.security_headers = {h: (h in hdrs) for h in SECURITY_HEADERS}
+        res.verdict, res.auth_kind = classify_verdict(
+            res.target, res.status, res.final_url, res.redirected
+        )
 
         ctx.evidence.record_finding(
             Finding(
@@ -259,6 +315,8 @@ class ProbePlugin(SaberPlugin):
                     "url": url,
                     "final_url": res.final_url or None,
                     "redirected": res.redirected,
+                    "verdict": res.verdict,
+                    "auth_kind": res.auth_kind or None,
                     "server": res.server or None,
                     "tech": res.tech,
                     "cookies": res.cookies,  # names + flags only, never values

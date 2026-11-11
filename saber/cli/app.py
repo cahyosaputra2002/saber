@@ -229,8 +229,10 @@ def scan(
                 )
             elif "status" in res:  # probe
                 redirect = f" -> {res['final_url']}" if res.get("redirected") else ""
+                kind = f":{res['auth_kind']}" if res.get("auth_kind") else ""
                 typer.echo(
                     f"    {res['target']}: status={res['status']}"
+                    f" verdict={res.get('verdict') or '?'}{kind}"
                     f" server={res.get('server') or '?'}"
                     f" tech={res.get('tech') or []}"
                     f"{redirect}"

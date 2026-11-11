@@ -374,3 +374,149 @@ def test_yaml_keys_documented_in_example_map(tmp_path) -> None:
         encoding="utf-8",
     )
     assert load_config(both).probe_timeout_sec == 3
+
+
+# ---------- verdict classifier ----------
+
+
+def test_classify_verdict_unit() -> None:
+    """Pure-function checks for rules the integration tests don't reach."""
+    from saber.plugins.probe import classify_verdict as cv
+
+    cases = [
+        (("t.x", 0, "", False, True), ("down", "")),
+        (("t.x", 302, "https://t.x/uberproxy/t.x/"), ("auth_wall", "uberproxy")),
+        (
+            ("t.x", 200, "https://accounts.google.com/servicelogin"),
+            ("auth_wall", "accounts"),
+        ),
+        (("t.x", 401, "https://t.x/"), ("auth_required", "")),
+        (("t.x", 404, "https://t.x/"), ("not_found", "")),
+        (("t.x", 500, "https://t.x/"), ("error", "")),
+        (("t.x", 302, "https://other.example/x"), ("redirect_external", "")),
+        (("t.x", 200, "https://t.x/a"), ("live_app", "")),
+    ]
+    for args, want in cases:
+        assert cv(*args) == want, args
+
+
+def test_verdict_auth_wall_corp(tmp_path) -> None:
+    """The corp SSO wall: redirect followed, login.corp.google.com in the
+    final URL — status after follow is a plain 200, so the URL signature
+    must outrank status."""
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page(
+                "https://login.corp.google.com/?continue=https://www.wing.com/"
+            )
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    res = out["results"][0]
+    assert res["verdict"] == "auth_wall"
+    assert res["auth_kind"] == "corp"
+
+
+def test_verdict_auth_wall_uberproxy(tmp_path) -> None:
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page(
+                "https://www.wing.com/uberproxy/www.wing.com/"
+            )
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    assert out["results"][0]["verdict"] == "auth_wall"
+    assert out["results"][0]["auth_kind"] == "uberproxy"
+
+
+def test_verdict_auth_wall_accounts(tmp_path) -> None:
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page(
+                "https://accounts.google.com/v3/signin/identifier?continue=x"
+            )
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    assert out["results"][0]["verdict"] == "auth_wall"
+    assert out["results"][0]["auth_kind"] == "accounts"
+
+
+def test_verdict_auth_required_401_403(tmp_path) -> None:
+    for status in (401, 403):
+        http = FakeHttp(
+            {"https://www.wing.com/": ok_page("https://www.wing.com/", status=status)}
+        )
+        ctx = make_ctx(tmp_path, ["*.wing.com"])
+        out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+        assert out["results"][0]["verdict"] == "auth_required", status
+
+
+def test_verdict_not_found_404(tmp_path) -> None:
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": HttpResponse(
+                status=404, url="https://www.wing.com/", body="", headers={}
+            )
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    assert out["results"][0]["verdict"] == "not_found"
+
+
+def test_verdict_error_5xx(tmp_path) -> None:
+    http = FakeHttp(
+        {"https://www.wing.com/": ok_page("https://www.wing.com/", status=503)}
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    assert out["results"][0]["verdict"] == "error"
+
+
+def test_verdict_redirect_external(tmp_path) -> None:
+    http = FakeHttp({"https://www.wing.com/": ok_page("https://example.com/blog")})
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    assert out["results"][0]["verdict"] == "redirect_external"
+
+
+def test_verdict_redirect_internal(tmp_path) -> None:
+    http = FakeHttp(
+        {"https://www.wing.com/": ok_page("https://www.wing.com/login?next=/")}
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    assert out["results"][0]["verdict"] == "redirect_internal"
+
+
+def test_verdict_live_app(tmp_path) -> None:
+    http = FakeHttp({"https://www.wing.com/": ok_page("https://www.wing.com/")})
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    assert out["results"][0]["verdict"] == "live_app"
+
+
+def test_verdict_down(tmp_path) -> None:
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run(ProbePlugin(http=FakeHttp(), delay_sec=0), ctx, ["down.wing.com"])
+    assert out["results"][0]["verdict"] == "down"
+
+
+def test_verdict_recorded_in_evidence(tmp_path) -> None:
+    http = FakeHttp(
+        {
+            "https://www.wing.com/": ok_page(
+                "https://login.corp.google.com/?continue=https://www.wing.com/"
+            )
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    run(ProbePlugin(http=http, delay_sec=0), ctx, ["www.wing.com"])
+    ev = ctx.evidence.findings_for("www.wing.com")[0]["evidence"]
+    assert ev["verdict"] == "auth_wall"
+    assert ev["auth_kind"] == "corp"
