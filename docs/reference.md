@@ -894,7 +894,15 @@ jadi `https://host`), `host_patterns` (`*.clients6.google.com` — pola
 tangkap, bukan scope gate), `cdp_port` (9223), `login_cookie` (SAPISID),
 `login_domain` (google.com), `login_timeout` (600s), `capture_timeout` (40s
 window per halaman), `max_captures` (12), `outdir` (`""` — wajib diisi,
-simpan di luar repo).
+simpan di luar repo), `refresh_storage` (false).
+
+**`refresh_storage` (field lesson VRP widening):** RPC terotentikasi pada
+permukaan internal sering bersifat **one-shot per state profil** — kunjungan
+ulang halaman yang sama menghasilkan **nol capture** karena service worker /
+cache / page storage menelan network event dan flag one-shot. Opsi ini
+membersihkan state origin per halaman (SW, cache, page storage) sebelum
+navigasi. **Cookie TIDAK PERNAH dibersihkan** — operator tidak pernah
+silently di-logout; yang dibersihkan hanyalah state non-kredensial.
 
 ```bash
 # Chrome profil dedicated test (sekali per sesi):

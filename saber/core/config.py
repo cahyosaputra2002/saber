@@ -257,6 +257,7 @@ DEFAULT_CONFIG = {
             "capture_timeout": 40,
             "max_captures": 12,
             "outdir": "",
+            "refresh_storage": False,
         },
     },
 }
@@ -436,6 +437,9 @@ class GuardrailConfig:
     cdpcapture_capture_timeout: int = 40
     cdpcapture_max_captures: int = 12
     cdpcapture_outdir: str = ""
+    # clear per-page origin state (SW/cache/page storage, NEVER cookies)
+    # before navigation to re-trigger first-visit RPCs
+    cdpcapture_refresh_storage: bool = False
 
     def warnings(self) -> list[str]:
         """Soft warnings shown at startup. Empty when all defaults are kept."""
@@ -1132,6 +1136,12 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         cdpcapture_outdir=str(
             cdpcapture_mod.get(
                 "outdir", DEFAULT_CONFIG["modules"]["cdpcapture"]["outdir"]
+            )
+        ),
+        cdpcapture_refresh_storage=bool(
+            cdpcapture_mod.get(
+                "refresh_storage",
+                DEFAULT_CONFIG["modules"]["cdpcapture"]["refresh_storage"],
             )
         ),
     )

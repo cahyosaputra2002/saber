@@ -595,6 +595,96 @@ def test_config_round_trips_into_plugin_defaults(tmp_path) -> None:
     assert plugin.capture_timeout == 7
 
 
+# ---------- option: refresh_storage (re-trigger first-visit RPCs) ----------
+
+
+def test_refresh_storage_clears_origin_state_but_never_cookies(tmp_path) -> None:
+    """Field lesson from the VRP widening (13 Nov): authenticated clients6
+    RPCs are one-shot per profile state; plain re-navigation yields ZERO
+    captures because service workers / cache / page storage hold the
+    one-shot flags. refresh_storage clears origin state (SW, cache,
+    page storage) per page — cookies are NEVER cleared (no re-login)."""
+    calls: list[tuple] = []
+
+    class RecordingWire(FakeWire):
+        def command(self, method, params=None, timeout=10.0):
+            calls.append((method, params))
+            if method == "Network.getRequestPostData":
+                return {"postData": ""}
+            if method == "Storage.clearDataForOrigin":
+                return {}
+            return dict(self._commands.get(method, {}))
+
+    wire = RecordingWire(
+        commands={
+            "Network.getAllCookies": {
+                "cookies": [{"name": "SID", "value": "s", "domain": ".wing.com"}]
+            }
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    plugin = plugin_with(
+        wire,
+        tmp_path,
+        outdir=str(tmp_path / "caps"),
+        refresh_storage=True,
+    )
+    run_ok(plugin, ctx)
+    clears = [c for c in calls if c[0] == "Storage.clearDataForOrigin"]
+    assert len(clears) == 1  # one per page
+    origin = clears[0][1]["origin"]
+    assert origin == "https://www.wing.com"
+    types = clears[0][1]["storageTypes"]
+    assert "cookies" not in types.split(",")
+    assert "service_workers" in types.split(",")
+    assert "cache_storage" in types.split(",")
+    # page storage reset keeps the login cookie intact
+    login_clears = [c for c in clears if "cookies" in c[1]["storageTypes"]]
+    assert login_clears == []
+
+
+def test_refresh_storage_off_by_default_no_clear_calls(tmp_path) -> None:
+    calls: list[tuple] = []
+
+    class RecordingWire(FakeWire):
+        def command(self, method, params=None, timeout=10.0):
+            calls.append((method, params))
+            return dict(self._commands.get(method, {}))
+
+    wire = RecordingWire(
+        commands={
+            "Network.getAllCookies": {
+                "cookies": [{"name": "SID", "value": "s", "domain": ".wing.com"}]
+            }
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    run_ok(plugin_with(wire, tmp_path, outdir=str(tmp_path / "caps")), ctx)
+    assert not any(c[0] == "Storage.clearDataForOrigin" for c in calls)
+
+
+def test_refresh_storage_config_fills_unset(tmp_path) -> None:
+    ctx = make_ctx(
+        tmp_path,
+        ["*.wing.com"],
+        config=GuardrailConfig(cdpcapture_refresh_storage=True),
+    )
+    plugin = CdpCapturePlugin()
+    plugin._apply_config(ctx)
+    assert plugin.refresh_storage is True
+
+
+def test_refresh_storage_explicit_off_beats_config(tmp_path) -> None:
+    ctx = make_ctx(
+        tmp_path,
+        ["*.wing.com"],
+        config=GuardrailConfig(cdpcapture_refresh_storage=True),
+    )
+    plugin = CdpCapturePlugin(refresh_storage=False)
+    plugin._apply_config(ctx)
+    assert plugin.refresh_storage is False
+
+
 # ---------- registry ----------
 
 

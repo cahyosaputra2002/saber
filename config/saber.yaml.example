@@ -377,3 +377,6 @@ modules:
     cdpcapture_capture_timeout: 40      # drain window per page
     cdpcapture_max_captures: 12         # collection budget (run stops)
     cdpcapture_outdir: "C:\\Users\\you\\AppData\\Local\\Temp\\captures"
+    cdpcapture_refresh_storage: false   # clear SW/cache/page storage per page
+                                       # to re-trigger first-visit RPCs
+                                       # (cookies are NEVER cleared)

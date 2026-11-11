@@ -51,6 +51,13 @@ DEFAULT_LOGIN_TIMEOUT = 600  # seconds to wait for the operator to log in
 DEFAULT_CAPTURE_TIMEOUT = 40  # drain window per page
 DEFAULT_MAX_CAPTURES = 12
 DEFAULT_OUTDIR = ""  # fail-closed: captures contain session cookies
+# Origin state cleared per page by refresh_storage: service workers and
+# cache (cache-first revisits swallow network events), plus page storage
+# that can hold one-shot RPC flags. COOKIES ARE NEVER CLEARED — the
+# operator must never be silently logged out by a refresh.
+REFRESH_STORAGE_TYPES = (
+    "service_workers,cache_storage,local_storage,session_storage,indexeddb"
+)
 REPLAYABLE_VERBS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _UNSAFE_FILENAME_CHARS = __import__("re").compile(r"[^A-Za-z0-9._-]+")
 
@@ -332,11 +339,17 @@ class CdpCapturePlugin(SaberPlugin):
         capture_timeout: int = DEFAULT_CAPTURE_TIMEOUT,
         max_captures: int = DEFAULT_MAX_CAPTURES,
         outdir: str = DEFAULT_OUTDIR,
+        refresh_storage: bool | None = None,
     ) -> None:
         """`wire` injects the CDP session so tests never touch a browser.
 
         Targets are PAGE URLs (bare hosts become https://); when no
         targets are passed, `pages` from config is used.
+
+        `refresh_storage` clears per-page origin state (service workers,
+        cache, page storage — never cookies) before navigation, to
+        re-trigger first-visit RPCs the one-shot flags of which would
+        otherwise swallow on revisits.
         """
         self._wire = wire
         self.pages = list(pages) if pages is not None else list(DEFAULT_PAGES)
@@ -361,6 +374,10 @@ class CdpCapturePlugin(SaberPlugin):
         self._explicit_max = max_captures != DEFAULT_MAX_CAPTURES
         self.outdir = outdir
         self._explicit_outdir = outdir != DEFAULT_OUTDIR
+        self.refresh_storage = bool(refresh_storage)
+        # None-sentinel: explicit False must beat config (bool defaults
+        # otherwise make "off" indistinguishable from "unset").
+        self._explicit_refresh = refresh_storage is not None
 
     # ---------- config ----------
 
@@ -384,6 +401,8 @@ class CdpCapturePlugin(SaberPlugin):
             self.max_captures = cfg.cdpcapture_max_captures
         if not self._explicit_outdir and cfg.cdpcapture_outdir:
             self.outdir = cfg.cdpcapture_outdir
+        if not self._explicit_refresh:
+            self.refresh_storage = cfg.cdpcapture_refresh_storage
 
     # ---------- main ----------
 
@@ -475,11 +494,27 @@ class CdpCapturePlugin(SaberPlugin):
         wire.command("Network.enable", {"maxPostDataSize": 65536})
         core = CdpCaptureCore()
         for page in pages:
+            if self.refresh_storage:
+                # Re-trigger first-visit RPCs: one-shot flags live in SW /
+                # cache / page storage, and a plain re-navigation swallows
+                # the network events (field lesson, VRP widening 13 Nov).
+                # COOKIES ARE NEVER CLEARED (no silent re-login loss).
+                wire.command(
+                    "Storage.clearDataForOrigin",
+                    {
+                        "origin": _origin_of(page),
+                        "storageTypes": REFRESH_STORAGE_TYPES,
+                    },
+                    timeout=10,
+                )
             ctx.evidence.audit(
                 actor=self.name,
                 action="cdpcapture.navigate",
                 target=page,
-                detail={"capture_timeout": self.capture_timeout},
+                detail={
+                    "capture_timeout": self.capture_timeout,
+                    "refresh_storage": self.refresh_storage,
+                },
             )
             wire.command("Page.navigate", {"url": page})
             for ev in wire.drain(float(self.capture_timeout)):
@@ -595,6 +630,13 @@ class CdpCapturePlugin(SaberPlugin):
 def _rpc_leaf(path: str) -> str:
     segs = [s for s in (path or "").split("/") if s]
     return segs[-1] if segs else "root"
+
+
+def _origin_of(page_url: str) -> str:
+    """`Storage.clearDataForOrigin` takes a web origin: scheme://host
+    (no path, no port beyond what the host carries)."""
+    parts = urlsplit(page_url)
+    return f"{parts.scheme}://{parts.netloc}"
 
 
 def _rid_for(core: CdpCaptureCore, rec: _Rec) -> str:
