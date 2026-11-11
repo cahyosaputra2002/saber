@@ -330,3 +330,22 @@ modules:
   probe:
     probe_timeout_sec: 15
     probe_delay_sec: 2.0
+
+  # --- Session RPC replay (phase 7) ---------------------------------------
+  # EXPLOIT-risk: replays captured authenticated requests (cURL captures
+  # from DevTools/CDP) with exactly ONE delta per mode, then classifies
+  # the response from status + access-control-* headers (response bodies
+  # are never recorded). CLI targets are HOSTS: the module pulls the
+  # captures that belong to each host from captures_dir (path targets
+  # also work in programmatic use — file or directory of *.sh). The
+  # capture's OWN url must pass the scope gate before any replay.
+  # max_requests is a hard planned-requests budget (captures x modes) —
+  # a run that would exceed it is refused outright.
+  # modes: origin | authstrip | attacker | preflight | simple
+  sessionrpc:
+    sessionrpc_modes: ["origin", "authstrip", "attacker"]
+    sessionrpc_evil_origin: "https://evil.example"  # RFC 2606 reserved
+    sessionrpc_timeout_sec: 30
+    sessionrpc_delay_sec: 1.0
+    sessionrpc_max_requests: 12
+    sessionrpc_captures_dir: "C:\\Users\\you\\AppData\\Local\\Temp\\captures"

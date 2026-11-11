@@ -17,6 +17,7 @@ from urllib.request import HTTPRedirectHandler
 
 DEFAULT_TIMEOUT = 15.0
 
+
 @dataclass
 class HttpResponse:
     """A single fetched page. `final_url` follows redirects."""
@@ -35,14 +36,32 @@ class HttpResponse:
 class HttpProvider(Protocol):
     """Minimal GET/POST surface used by web-facing plugins."""
 
-    def get(self, url: str, headers: dict[str, str] | None = None,
-            timeout: float = DEFAULT_TIMEOUT,
-            follow_redirects: bool = True) -> HttpResponse: ...
+    def get(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
+        follow_redirects: bool = True,
+    ) -> HttpResponse: ...
 
-    def post(self, url: str, body: Any = None,
-             headers: dict[str, str] | None = None,
-             timeout: float = DEFAULT_TIMEOUT,
-             follow_redirects: bool = True) -> HttpResponse: ...
+    def post(
+        self,
+        url: str,
+        body: Any = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
+        follow_redirects: bool = True,
+    ) -> HttpResponse: ...
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        body: Any = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
+        follow_redirects: bool = True,
+    ) -> HttpResponse: ...
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):
@@ -60,9 +79,15 @@ class RealHttp:
 
     user_agent: str = "saber/1.0 (+https://github.com/local)"
 
-    def _open(self, method: str, url: str, body: Any,
-              headers: dict[str, str] | None, timeout: float,
-              follow_redirects: bool = True) -> HttpResponse:
+    def _open(
+        self,
+        method: str,
+        url: str,
+        body: Any,
+        headers: dict[str, str] | None,
+        timeout: float,
+        follow_redirects: bool = True,
+    ) -> HttpResponse:
         hdrs = {"User-Agent": self.user_agent}
         if headers:
             hdrs.update(headers)
@@ -94,7 +119,8 @@ class RealHttp:
             # 404/403 are results, not crashes — return the body the server sent.
             payload = exc.read() if hasattr(exc, "read") else b""
             return HttpResponse(
-                status=exc.code, url=url,
+                status=exc.code,
+                url=url,
                 body=payload.decode("utf-8", errors="replace"),
                 headers=dict(exc.headers or {}),
                 error=f"HTTP {exc.code}",
@@ -102,13 +128,35 @@ class RealHttp:
         except (URLError, TimeoutError, OSError) as exc:
             return HttpResponse(status=0, url=url, body="", error=str(exc))
 
-    def get(self, url: str, headers: dict[str, str] | None = None,
-            timeout: float = DEFAULT_TIMEOUT,
-            follow_redirects: bool = True) -> HttpResponse:
+    def get(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
+        follow_redirects: bool = True,
+    ) -> HttpResponse:
         return self._open("GET", url, None, headers, timeout, follow_redirects)
 
-    def post(self, url: str, body: Any = None,
-             headers: dict[str, str] | None = None,
-             timeout: float = DEFAULT_TIMEOUT,
-             follow_redirects: bool = True) -> HttpResponse:
+    def post(
+        self,
+        url: str,
+        body: Any = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
+        follow_redirects: bool = True,
+    ) -> HttpResponse:
         return self._open("POST", url, body, headers, timeout, follow_redirects)
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        body: Any = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
+        follow_redirects: bool = True,
+    ) -> HttpResponse:
+        """Arbitrary method + raw body — the surface sessionrpc needs to
+        replay captures (OPTIONS preflight, PUT/DELETE RPCs). get/post
+        above are the common cases of this same primitive."""
+        return self._open(method, url, body, headers, timeout, follow_redirects)

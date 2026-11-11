@@ -1,0 +1,723 @@
+"""Session RPC replay — authenticated request replay with single-delta
+classification.
+
+Born from the Google VRP engagement (Fase 7, Tahap 3, Nov 2026). Passive
+enumeration had converged on 400+ canary hosts with zero findings; the
+decisive surface turned out to be authenticated internal RPC endpoints
+that only answer a logged-in browser. The workflow that produced the
+first reportable finding (CORS misconfig on clients6 grpc-web hosts):
+
+  1. capture one authenticated request as cURL (DevTools or a CDP driver)
+  2. replay it with exactly ONE delta per run (swap Origin, strip the
+     auth header, simulate an attacker, fire a preflight, go form-simple)
+  3. classify the response from status + access-control-* headers alone
+
+Each replay is one crafted request against a target the operator already
+owns a session on — so this module is exploit-risk (confirmation gate,
+honors dry_run) and scope-gated on the CAPTURE'S OWN URL: a capture from
+another engagement can never fly against this scope's rules. Response
+bodies are never classified or recorded: they may carry the operator's
+private data, and every verdict this module emits is derivable from
+status + CORS headers.
+"""
+
+from __future__ import annotations
+
+import shlex
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+from ..core.evidence import Finding
+from ..core.http import HttpProvider, RealHttp
+from ..core.plugin import ModuleContext, SaberPlugin
+from ..core.registry import registry
+
+MODES = ("origin", "authstrip", "attacker", "preflight", "simple")
+DEFAULT_EVIL_ORIGIN = "https://evil.example"  # RFC 2606 reserved TLD
+DEFAULT_TIMEOUT_SEC = 30
+DEFAULT_DELAY_SEC = 1.0
+DEFAULT_MAX_REQUESTS = 12
+DEFAULT_MODES = ["origin", "authstrip", "attacker"]
+DEFAULT_CAPTURES_DIR = ""
+
+# Request headers a browser may send cross-site WITHOUT triggering a
+# preflight (the fetch CORS-safelist). Everything else is "non-simple"
+# and must be preflight-approved before a cross-site fetch can carry it.
+_CORS_SAFELIST_HEADERS = frozenset(
+    {"accept", "accept-language", "content-language", "range"}
+)
+_CORS_SAFELIST_CONTENT_TYPES = frozenset(
+    {
+        "application/x-www-form-urlencoded",
+        "multipart/form-data",
+        "text/plain",
+    }
+)
+# Headers that must never be replayed verbatim: hop-by-hop / HTTP/2
+# pseudo-headers leak CDP merges, host+content-length are recomputed by
+# the transport layer.
+_DROP_REQUEST_HEADERS = frozenset({"host", "content-length"})
+# Preflight permission beyond the read+POST surface of an API endpoint.
+_MUTATING_METHODS = frozenset({"delete", "put", "patch"})
+# Headers a cross-site fetch() never puts in Access-Control-Request-Headers:
+# the browser manages cookie/origin/referer itself, and Authorization is
+# omitted because an attacker cannot mint an origin-bound hash (that
+# omission is precisely what the authstrip/attacker deltas test server-side).
+_ATTACKER_OMITTED = frozenset({"cookie", "origin", "referer", "authorization"})
+
+
+# ---------- capture parsing ----------
+
+
+@dataclass
+class Capture:
+    """One authenticated request, as exported by DevTools/CDP."""
+
+    url: str
+    method: str
+    headers: dict[str, str]
+    body: str
+    source: str = ""
+
+
+def _host_of(target: str) -> str:
+    """Bare host from a target or URL string: strip scheme, userinfo,
+    port, and path."""
+    s = (target or "").strip().lower()
+    if "://" in s:
+        s = s.split("://", 1)[1]
+    s = s.split("/", 1)[0]
+    if "@" in s:
+        s = s.rsplit("@", 1)[-1]
+    return s.split(":", 1)[0].strip(".")
+
+
+def parse_curl(text: str) -> Capture | None:
+    """Parse a DevTools 'Copy as cURL' command (POSIX quoting).
+
+    Returns None when the text carries no URL — that is not a capture.
+    """
+    tokens = shlex.split(text, posix=True)
+    url = ""
+    headers: dict[str, str] = {}
+    body = ""
+    method = "GET"
+    i = 1  # lewati token 'curl' pertama
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("-H", "--header") and i + 1 < len(tokens):
+            raw = tokens[i + 1]
+            if ":" in raw:
+                name, _, value = raw.partition(":")
+                headers[name.strip()] = value.strip()
+            i += 2
+            continue
+        if tok in ("--data-raw", "--data", "-d", "--data-binary") and i + 1 < len(
+            tokens
+        ):
+            body = tokens[i + 1]
+            method = "POST"
+            i += 2
+            continue
+        if tok in ("--compressed", "--insecure", "-k", "-s", "--silent"):
+            i += 1
+            continue
+        if tok in ("-X", "--request") and i + 1 < len(tokens):
+            method = tokens[i + 1]
+            i += 2
+            continue
+        if not tok.startswith("-") and not url:
+            url = tok
+        i += 1
+    if not url:
+        return None
+    return Capture(url=url, method=method, headers=headers, body=body)
+
+
+def normalize_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """Replay-safe header set: drop HTTP/2 pseudo-headers (CDP merge
+    artifacts like ':scheme'), empty names, host/content-length (the
+    transport recomputes them); dedup case-insensitively, first wins."""
+    out: dict[str, str] = {}
+    seen: set[str] = set()
+    for name, value in headers.items():
+        n = (name or "").strip()
+        if not n or n.startswith(":"):
+            continue
+        lk = n.lower()
+        if lk in _DROP_REQUEST_HEADERS or lk in seen:
+            continue
+        seen.add(lk)
+        out[n] = value
+    return out
+
+
+def non_simple_headers(headers: Mapping[str, str]) -> list[str]:
+    """Lowercase, sorted names of request headers outside the CORS
+    safelist — the headers a browser cannot send cross-site without
+    preflight approval."""
+    out: list[str] = []
+    for name, value in headers.items():
+        lk = (name or "").lower().strip()
+        if lk in _CORS_SAFELIST_HEADERS:
+            continue
+        if lk == "content-type":
+            mime = (value or "").split(";")[0].strip().lower()
+            if mime in _CORS_SAFELIST_CONTENT_TYPES:
+                continue
+        out.append(lk)
+    return sorted(out)
+
+
+def preflight_requested_headers(headers: Mapping[str, str]) -> list[str]:
+    """The Access-Control-Request-Headers a cross-site fetch() would
+    actually send: non-simple author-set headers, minus the ones the
+    browser manages itself (cookie/origin/referer) and minus
+    Authorization (an attacker cannot mint an origin-bound hash — that
+    omission is precisely what the authstrip/attacker deltas probe
+    server-side)."""
+    return [h for h in non_simple_headers(headers) if h not in _ATTACKER_OMITTED]
+
+
+def _looks_like_capture_path(target: str) -> bool:
+    """A '.sh' string without a scheme is treated as a capture FILE intent
+    so a missing file reports 'capture file not found' (not silently
+    misrouted as a hostname). A real host under the .sh TLD also lands
+    here — the audit entry names it explicitly, so the confusion is
+    visible instead of silent."""
+    t = (target or "").strip().lower()
+    return bool(t) and "://" not in t and t.endswith(".sh")
+
+
+# ---------- the five deltas ----------
+
+
+@dataclass
+class PreparedRequest:
+    method: str
+    url: str
+    headers: dict[str, str]
+    body: str
+
+
+def build_request(capture: Capture, mode: str, evil_origin: str) -> PreparedRequest:
+    """Apply exactly ONE delta class to a capture.
+
+    origin     - swap Origin for the test origin: does the server REFLECT
+                 an arbitrary origin in ACAO? (the auth header stays, so a
+                 mismatch rejects the request — reflection is still
+                 visible on the error response)
+    authstrip  - drop Authorization, keep cookie: is the signed hash
+                 actually ENFORCED, or is cookie alone authenticated?
+    attacker   - the full attacker fetch: evil Origin + evil Referer +
+                 no auth header, cookie attached (what a SameSite=None
+                 browser sends cross-site). 2xx = the request was
+                 processed for the attacker origin.
+    preflight  - the OPTIONS preflight a credentialed fetch needs: can
+                 the attacker's browser send the custom headers at all?
+    simple     - form-POST shape (no custom headers, text/plain): the one
+                 path with NO preflight — if this executes, CSRF needs no
+                 CORS cooperation whatsoever.
+    """
+    if mode not in MODES:
+        raise ValueError(f"unknown sessionrpc mode: {mode}")
+    headers = normalize_headers(capture.headers)
+
+    if mode == "origin":
+        headers = {k: v for k, v in headers.items() if k.lower() != "origin"}
+        headers["Origin"] = evil_origin
+        return PreparedRequest(capture.method, capture.url, headers, capture.body)
+    if mode == "authstrip":
+        headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+        return PreparedRequest(capture.method, capture.url, headers, capture.body)
+    if mode == "attacker":
+        headers = {
+            k: v
+            for k, v in headers.items()
+            if k.lower() not in ("origin", "referer", "authorization")
+        }
+        headers["Origin"] = evil_origin
+        headers["Referer"] = evil_origin + "/"
+        return PreparedRequest(capture.method, capture.url, headers, capture.body)
+    if mode == "preflight":
+        return PreparedRequest(
+            "OPTIONS",
+            capture.url,
+            {
+                "Origin": evil_origin,
+                "Access-Control-Request-Method": capture.method,
+                "Access-Control-Request-Headers": ",".join(
+                    preflight_requested_headers(headers)
+                ),
+            },
+            "",
+        )
+    # simple
+    keep: dict[str, str] = {}
+    for k, v in headers.items():
+        if k.lower() in ("cookie", "user-agent", "accept", "accept-language"):
+            keep[k] = v
+    keep["Origin"] = evil_origin
+    keep["Referer"] = evil_origin + "/"
+    keep["Content-Type"] = "text/plain"
+    return PreparedRequest(capture.method, capture.url, keep, capture.body)
+
+
+# ---------- classification (status + CORS headers only, never bodies) ----------
+
+
+def cors_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """access-control-* response headers, names lowercased."""
+    return {
+        k.lower(): v
+        for k, v in (headers or {}).items()
+        if (k or "").lower().startswith("access-control")
+    }
+
+
+@dataclass
+class Classification:
+    origin_reflected: bool = False
+    credentials_allowed: bool = False
+    auth_enforced: bool = False
+    cookie_only_auth: bool = False
+    preflight_approved: bool = False
+    methods_unrestricted: bool = False
+    misconfig_chain: bool = False
+    csrf_executable: bool = False
+    summary: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def classify(
+    mode: str,
+    status: int,
+    cors: Mapping[str, str],
+    evil_origin: str,
+    capture_method: str,
+    requested_headers: list[str],
+) -> Classification:
+    """Verdict engine. Pure: status + CORS headers in, flags out.
+
+    The decisive combinations learned on clients6:
+    - reflected ACAO + Allow-Credentials: true = classic credentialed
+      cross-origin read (any site reads authenticated responses).
+    - attacker-mode 2xx = the RPC was EXECUTED for the attacker origin
+      (cross-site execution; the read side stays blocked while ACAC is
+      withheld — incidental protection, not a guaranteed one).
+    - preflight approving the attacker origin + every non-simple header
+      = the browser gate is open; only ACAC withholding stands behind it.
+    """
+    cors = cors_headers(cors)
+    allow_origin = cors.get("access-control-allow-origin", "")
+    allow_methods = cors.get("access-control-allow-methods", "")
+    allow_headers = cors.get("access-control-allow-headers", "")
+    allow_credentials = cors.get("access-control-allow-credentials", "")
+
+    c = Classification()
+    c.origin_reflected = bool(allow_origin) and allow_origin == evil_origin
+    c.credentials_allowed = allow_credentials.lower() == "true"
+
+    if mode in ("authstrip", "attacker"):
+        c.cookie_only_auth = 200 <= status < 300
+        c.auth_enforced = status in (401, 403)
+    if mode == "attacker" and 200 <= status < 300:
+        c.csrf_executable = True
+
+    if mode == "preflight":
+        methods = {m.strip().lower() for m in allow_methods.split(",") if m.strip()}
+        if allow_headers.strip() == "*":
+            headers_ok = True
+        else:
+            allowed = {h.strip().lower() for h in allow_headers.split(",") if h.strip()}
+            headers_ok = all(h in allowed for h in requested_headers)
+        c.preflight_approved = (
+            c.origin_reflected and capture_method.lower() in methods and headers_ok
+        )
+        c.methods_unrestricted = bool(_MUTATING_METHODS & methods)
+
+    c.misconfig_chain = c.origin_reflected and c.credentials_allowed
+
+    parts: list[str] = []
+    if c.misconfig_chain:
+        parts.append(
+            "reflected ACAO + Allow-Credentials: credentialed cross-origin read"
+        )
+    elif c.origin_reflected:
+        parts.append("ACAO reflects arbitrary origin")
+    if c.csrf_executable:
+        parts.append("authenticated request executed for attacker origin")
+    if c.cookie_only_auth:
+        parts.append("cookie-only auth accepted (auth header not enforced)")
+    if c.auth_enforced:
+        parts.append("auth enforced")
+    if c.preflight_approved:
+        parts.append("preflight approves attacker origin")
+    if c.methods_unrestricted:
+        parts.append("preflight allows unrestricted methods")
+    c.summary = "; ".join(parts)
+    return c
+
+
+# ---------- result + plugin ----------
+
+
+@dataclass
+class SessionRpcResult:
+    capture: str
+    mode: str
+    url: str
+    method: str
+    status: int | str = 0
+    cors: dict[str, str] = field(default_factory=dict)
+    classification: dict[str, Any] = field(default_factory=dict)
+    dry_run: bool = False
+    error: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class SessionRpcPlugin(SaberPlugin):
+    name = "sessionrpc"
+    risk_level = (
+        "exploit"  # replays captured authenticated traffic: gated like hydra/mimikatz
+    )
+
+    def __init__(
+        self,
+        http: HttpProvider | None = None,
+        timeout_sec: int = DEFAULT_TIMEOUT_SEC,
+        delay_sec: float = DEFAULT_DELAY_SEC,
+        evil_origin: str = DEFAULT_EVIL_ORIGIN,
+        modes: list[str] | None = None,
+        max_requests: int = DEFAULT_MAX_REQUESTS,
+        captures_dir: str = DEFAULT_CAPTURES_DIR,
+    ) -> None:
+        """`http` injects the HTTP layer so tests never touch the network.
+
+        Targets are capture file paths (or a directory of *.sh) in library
+        mode; a NETWORK host target (what the CLI passes) instead selects
+        matching captures from `captures_dir`.
+        """
+        self._http = http or RealHttp()
+        self.timeout_sec = timeout_sec
+        self._explicit_timeout = timeout_sec != DEFAULT_TIMEOUT_SEC
+        self.delay_sec = delay_sec
+        self._explicit_delay = delay_sec != DEFAULT_DELAY_SEC
+        self.evil_origin = evil_origin
+        self._explicit_evil_origin = evil_origin != DEFAULT_EVIL_ORIGIN
+        self.modes = list(modes) if modes is not None else list(DEFAULT_MODES)
+        self._explicit_modes = modes is not None
+        self.max_requests = max_requests
+        self._explicit_max = max_requests != DEFAULT_MAX_REQUESTS
+        self.captures_dir = captures_dir
+        self._explicit_captures_dir = captures_dir != DEFAULT_CAPTURES_DIR
+
+    # ---------- config ----------
+
+    def _apply_config(self, ctx: ModuleContext) -> None:
+        """Fill unset parameters from saber.yaml at run time (see probe.py)."""
+        cfg = ctx.config
+        if not self._explicit_timeout:
+            self.timeout_sec = cfg.sessionrpc_timeout_sec
+        if not self._explicit_delay:
+            self.delay_sec = cfg.sessionrpc_delay_sec
+        if not self._explicit_evil_origin:
+            self.evil_origin = cfg.sessionrpc_evil_origin
+        if not self._explicit_modes:
+            self.modes = list(cfg.sessionrpc_modes)
+        if not self._explicit_max:
+            self.max_requests = cfg.sessionrpc_max_requests
+        if not self._explicit_captures_dir:
+            self.captures_dir = cfg.sessionrpc_captures_dir
+
+    # ---------- main ----------
+
+    def run(self, targets: list[str], ctx: ModuleContext) -> dict[str, Any]:
+        """`targets` are capture file paths (or a directory of *.sh captures),
+        or — what the CLI passes — network hosts, in which case the module
+        pulls the captures that belong to each host from `captures_dir`.
+
+        Contract honored per SaberPlugin: the capture's own URL must pass
+        the scope gate before any replay; dry_run reports the plan and
+        sends nothing; the budget guardrail fails closed (a planned run
+        over sessionrpc_max_requests is refused outright, not truncated).
+        """
+        self._apply_config(ctx)
+        results: list[dict[str, Any]] = []
+
+        captures: list[tuple[str, Capture]] = []
+        for target in targets:
+            p = Path(target)
+            if p.is_dir():
+                for f in sorted(p.glob("*.sh")):
+                    cap = self._load(f, ctx)
+                    if cap is not None:
+                        captures.append((str(f), cap))
+            elif p.is_file() or _looks_like_capture_path(target):
+                cap = self._load(p, ctx)
+                if cap is not None:
+                    captures.append((str(p), cap))
+            else:
+                captures.extend(self._captures_for_host(target, ctx))
+
+        planned = len(captures) * len(self.modes)
+        if planned > self.max_requests:
+            ctx.evidence.audit(
+                actor=self.name,
+                action="sessionrpc.budget_refused",
+                target=",".join(sorted({c.url for _, c in captures}))
+                or "<no captures>",
+                detail={
+                    "planned": planned,
+                    "max_requests": self.max_requests,
+                    "modes": list(self.modes),
+                    "captures": len(captures),
+                },
+            )
+            return {
+                "module": self.name,
+                "results": [],
+                "error": (
+                    f"budget refused: planned {planned} requests exceed "
+                    f"sessionrpc_max_requests={self.max_requests}; "
+                    "reduce modes or captures"
+                ),
+            }
+
+        sent = 0
+        seen_findings: set[tuple[str, str]] = set()
+        for name, cap in captures:
+            for mode in self.modes:
+                prepared = build_request(cap, mode, self.evil_origin)
+                if ctx.dry_run:
+                    ctx.evidence.audit(
+                        actor=self.name,
+                        action="sessionrpc.dry_run",
+                        target=cap.url,
+                        detail={
+                            "mode": mode,
+                            "would_send": f"{prepared.method} {prepared.url}",
+                        },
+                    )
+                    results.append(
+                        SessionRpcResult(
+                            capture=cap.source,
+                            mode=mode,
+                            url=cap.url,
+                            method=prepared.method,
+                            status="dry-run",
+                            dry_run=True,
+                        ).to_dict()
+                    )
+                    continue
+                if sent > 0:
+                    time.sleep(self.delay_sec)
+                resp = self._http.request(
+                    prepared.method,
+                    prepared.url,
+                    prepared.body or None,
+                    prepared.headers,
+                    self.timeout_sec,
+                )
+                sent += 1
+                cors = cors_headers(resp.headers or {})
+                verdict = classify(
+                    mode,
+                    resp.status,
+                    cors,
+                    self.evil_origin,
+                    cap.method,
+                    preflight_requested_headers(cap.headers),
+                )
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="sessionrpc.request",
+                    target=cap.url,
+                    detail={
+                        "mode": mode,
+                        "method": prepared.method,
+                        "status": resp.status,
+                    },
+                )
+                results.append(
+                    SessionRpcResult(
+                        capture=cap.source,
+                        mode=mode,
+                        url=cap.url,
+                        method=prepared.method,
+                        status=resp.status,
+                        cors=cors,
+                        classification=verdict.to_dict(),
+                        error=resp.error,
+                    ).to_dict()
+                )
+                self._record_findings(
+                    cap.url, verdict, mode, resp.status, cors, ctx, seen_findings
+                )
+
+        return {"module": self.name, "results": results, "requests_sent": sent}
+
+    # ---------- helpers ----------
+
+    def _captures_for_host(
+        self, target: str, ctx: ModuleContext
+    ) -> list[tuple[str, Capture]]:
+        """CLI mode: a network host target selects the captures that
+        belong to it from the configured captures dir. The capture's URL
+        is still scope-gated inside _load — the module never trusts the
+        CLI-side filter alone."""
+        root = Path(self.captures_dir or "")
+        if not self.captures_dir:
+            ctx.evidence.audit(
+                actor=self.name,
+                action="sessionrpc.no_captures_dir",
+                target=target,
+                detail={
+                    "reason": "host target given but "
+                    "modules.sessionrpc.sessionrpc_captures_dir is not set"
+                },
+            )
+            return []
+        if not root.is_dir():
+            ctx.evidence.audit(
+                actor=self.name,
+                action="sessionrpc.no_captures_dir",
+                target=target,
+                detail={"reason": f"captures dir does not exist: {root}"},
+            )
+            return []
+        host = _host_of(target)
+        if not host:
+            return []
+        matched: list[tuple[str, Capture]] = []
+        for f in sorted(root.glob("*.sh")):
+            cap = self._load(f, ctx)
+            if cap is not None and _host_of(cap.url) == host:
+                matched.append((str(f), cap))
+        if not matched:
+            ctx.evidence.audit(
+                actor=self.name,
+                action="sessionrpc.no_matching_captures",
+                target=target,
+                detail={"host": host, "captures_dir": str(root)},
+            )
+        return matched
+
+    def _load(self, path: Path, ctx: ModuleContext) -> Capture | None:
+        if not path.is_file():
+            ctx.evidence.audit(
+                actor=self.name,
+                action="target.skipped",
+                target=str(path),
+                detail={"reason": "capture file not found"},
+            )
+            return None
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError as exc:
+            ctx.evidence.audit(
+                actor=self.name,
+                action="target.skipped",
+                target=str(path),
+                detail={"reason": f"unreadable capture: {exc}"},
+            )
+            return None
+        cap = parse_curl(text)
+        if cap is None or not cap.url.lower().startswith("https://"):
+            ctx.evidence.audit(
+                actor=self.name,
+                action="target.skipped",
+                target=str(path),
+                detail={
+                    "reason": "no https URL in capture (sessionrpc speaks https only)"
+                },
+            )
+            return None
+        cap.source = path.name
+        decision = ctx.scope.check(cap.url)
+        if not decision:
+            ctx.evidence.audit(
+                actor=self.name,
+                action="target.skipped",
+                target=str(path),
+                detail={"reason": f"out of scope: {decision.reason}", "url": cap.url},
+            )
+            return None
+        return cap
+
+    def _record_findings(
+        self,
+        url: str,
+        verdict: Classification,
+        mode: str,
+        status: int,
+        cors: dict[str, str],
+        ctx: ModuleContext,
+        seen: set[tuple[str, str]],
+    ) -> None:
+        signals: list[tuple[str, str]] = []
+        if verdict.misconfig_chain:
+            signals.append(
+                (
+                    "medium",
+                    "CORS misconfig: Origin reflection with Allow-Credentials "
+                    "(cross-origin read of authenticated responses)",
+                )
+            )
+        if verdict.csrf_executable:
+            signals.append(
+                (
+                    "medium",
+                    "Cross-site execution: authenticated request processed "
+                    "for arbitrary Origin",
+                )
+            )
+        if verdict.cookie_only_auth:
+            signals.append(
+                (
+                    "low",
+                    "Auth header not enforced: cookie-only request accepted "
+                    "(2xx without Authorization)",
+                )
+            )
+        if verdict.origin_reflected:
+            signals.append(
+                (
+                    "low",
+                    "CORS: arbitrary Origin reflected in Access-Control-Allow-Origin",
+                )
+            )
+        if verdict.preflight_approved:
+            signals.append(
+                ("low", "CORS: preflight approves arbitrary Origin (methods + headers)")
+            )
+        for severity, title in signals:
+            key = (url, title)
+            if key in seen:
+                continue
+            seen.add(key)
+            ctx.evidence.record_finding(
+                Finding(
+                    module=self.name,
+                    target=url,
+                    severity=severity,
+                    title=title,
+                    evidence={
+                        "url": url,
+                        "mode": mode,
+                        "status": status,
+                        "cors": cors,
+                        "classification": verdict.to_dict(),
+                        "requests_sent": 1,
+                    },
+                )
+            )
+
+
+registry.register(SessionRpcPlugin())

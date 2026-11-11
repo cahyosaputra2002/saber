@@ -54,6 +54,7 @@ _MODULES = [
     "saber.plugins.webverify",
     "saber.plugins.wireless",
     "saber.plugins.accesscontrol",
+    "saber.plugins.sessionrpc",
 ]
 
 
@@ -238,6 +239,15 @@ def scan(
                     f" resolvable={res.get('resolvable', 0)}"
                     f" status={res.get('status', '?')}"
                 )
+            elif "classification" in res and "mode" in res:  # sessionrpc
+                summary = res["classification"].get("summary") or "no signal"
+                typer.echo(
+                    f"    {res['capture']} [{res['mode']}]: {res['method']}"
+                    f" {res['url']} -> status={res['status']}"
+                    + (" [dry-run]" if res.get("dry_run") else "")
+                )
+                if not res.get("dry_run"):
+                    typer.echo(f"      {summary}")
             elif "status" in res:  # probe
                 redirect = f" -> {res['final_url']}" if res.get("redirected") else ""
                 kind = f":{res['auth_kind']}" if res.get("auth_kind") else ""

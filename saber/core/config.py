@@ -224,6 +224,20 @@ DEFAULT_CONFIG = {
         # The delay between hosts is a compliance feature, not a limitation:
         # a run must never degrade a service it does not own.
         "probe": {"timeout_sec": 15, "delay_sec": 2.0},
+        # --- sessionrpc (authenticated single-delta replay of captures) ----
+        # Exploit-risk module: replays captured authenticated requests with
+        # one delta per mode and classifies the response from CORS headers.
+        # modes = subset of origin|authstrip|attacker|preflight|simple; the
+        # default triple is the engagement-proven minimum, max_requests is a
+        # hard planned-requests budget (captures x modes), fail-closed.
+        "sessionrpc": {
+            "modes": ["origin", "authstrip", "attacker"],
+            "evil_origin": "https://evil.example",
+            "timeout_sec": 30,
+            "delay_sec": 1.0,
+            "max_requests": 12,
+            "captures_dir": "",
+        },
     },
 }
 
@@ -378,6 +392,15 @@ class GuardrailConfig:
     # --- probe (budgeted HTTP liveness + fingerprint) ----------------------
     probe_timeout_sec: int = 15
     probe_delay_sec: float = 2.0
+    # --- sessionrpc (authenticated single-delta replay of captures) --------
+    sessionrpc_modes: list = field(
+        default_factory=lambda: ["origin", "authstrip", "attacker"]
+    )
+    sessionrpc_evil_origin: str = "https://evil.example"
+    sessionrpc_timeout_sec: int = 30
+    sessionrpc_delay_sec: float = 1.0
+    sessionrpc_max_requests: int = 12
+    sessionrpc_captures_dir: str = ""
 
     def warnings(self) -> list[str]:
         """Soft warnings shown at startup. Empty when all defaults are kept."""
@@ -455,6 +478,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     rdns_mod = mods.get("rdns") or {}
     ctlogs_mod = mods.get("ctlogs") or {}
     probe_mod = mods.get("probe") or {}
+    sessionrpc_mod = mods.get("sessionrpc") or {}
 
     return GuardrailConfig(
         enabled=bool(
@@ -987,5 +1011,40 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         ),
         probe_delay_sec=float(
             probe_mod.get("delay_sec", DEFAULT_CONFIG["modules"]["probe"]["delay_sec"])
+        ),
+        # --- sessionrpc --------------------------------------------------------
+        sessionrpc_modes=list(
+            sessionrpc_mod.get(
+                "modes", DEFAULT_CONFIG["modules"]["sessionrpc"]["modes"]
+            )
+        ),
+        sessionrpc_evil_origin=str(
+            sessionrpc_mod.get(
+                "evil_origin",
+                DEFAULT_CONFIG["modules"]["sessionrpc"]["evil_origin"],
+            )
+        ),
+        sessionrpc_timeout_sec=int(
+            sessionrpc_mod.get(
+                "timeout_sec",
+                DEFAULT_CONFIG["modules"]["sessionrpc"]["timeout_sec"],
+            )
+        ),
+        sessionrpc_delay_sec=float(
+            sessionrpc_mod.get(
+                "delay_sec", DEFAULT_CONFIG["modules"]["sessionrpc"]["delay_sec"]
+            )
+        ),
+        sessionrpc_max_requests=int(
+            sessionrpc_mod.get(
+                "max_requests",
+                DEFAULT_CONFIG["modules"]["sessionrpc"]["max_requests"],
+            )
+        ),
+        sessionrpc_captures_dir=str(
+            sessionrpc_mod.get(
+                "captures_dir",
+                DEFAULT_CONFIG["modules"]["sessionrpc"]["captures_dir"],
+            )
         ),
     )

@@ -1,6 +1,8 @@
 .venv/
 __pycache__/
 *.pyc
+# code-map skill artifact (generated symbol index, regenerable)
+CODE_MAP.txt
 saber.db
 saber.db-journal
 *.egg-info/

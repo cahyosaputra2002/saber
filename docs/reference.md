@@ -58,7 +58,7 @@ python -m saber scan 10.10.14.1 --scope-file ../saber-engagements/myclient/scope
 
 Setiap modul punya `risk_level`: `passive` (recon, triage, ghrecon, rdns), `active`
 (vulnscan, nmap, nikto, gobuster, webexplore, xray, capture, burp, routeros), `exploit`
-(exploit, sqlmap, hydra, mimikatz). Hasil direkam ke evidence database (`--db`, default `saber.db` di CWD — audit log append-only
+(exploit, sqlmap, hydra, mimikatz, sessionrpc). Hasil direkam ke evidence database (`--db`, default `saber.db` di CWD — audit log append-only
 + sha256 hash).
 
 Modul `exploit` meminta konfirmasi interaktif sebelum jalan ("Run X against N
@@ -791,6 +791,64 @@ python -m saber scan www.wing.com --modules probe --dry-run   # lihat rencana re
 python -m saber scan www.wing.com,api.wing.com --modules probe
 ```
 
+### `sessionrpc`
+
+Replay terotentikasi **delta-tunggal**: mengulang satu request hasil
+tangkapan (capture cURL dari DevTools/CDP — berisi sesi operator) dengan
+**tepat satu modifikasi per mode**, lalu mengklasifikasi respons **hanya
+dari status + header `access-control-*`** — body respons tidak pernah
+direkam (berisi data pribadi operator; setiap vonis terbit tanpa
+membacanya).
+
+Lahir dari engagement Google VRP (Fase 7, Tahap 3, Nov 2026): enumerasi
+pasif konvergen tanpa temuan, dan permukaan yang menentukan ternyata
+RPC internal yang hanya menjawab saat login. Alur kerja
+capture → satu delta → klasifikasi inilah yang menghasilkan temuan
+pertama yang bisa dilaporkan (miskonfigurasi CORS pada host clients6:
+ACAO memantulkan origin arbitrary, preflight permisif, otentikasi
+cookie-only, cookie SameSite=None — 8 crafted request pada akun sendiri).
+
+**Mode (satu delta per replay, masing-masing = 1 request):**
+
+| Mode | Delta | Pertanyaan yang dijawab |
+|---|---|---|
+| `origin` | Origin ditukar origin uji (RFC 2606) | apakah ACAO memantulkan origin arbitrary? |
+| `authstrip` | `Authorization` dihapus, cookie tetap | apakah hash dituntus, atau cookie saja sudah otentik? |
+| `attacker` | Origin+Referer jahat konsisten, tanpa hash, cookie tetap | apakah request terotentikasi dieksekusi untuk origin penyerang? |
+| `preflight` | OPTIONS murni header CORS | apakah gerbang preflight mengizinkan fetch penyerang (method + header kustom)? |
+| `simple` | form-POST (tanpa header kustom, `text/plain`) | apakah CSRF bisa terjadi tanpa bantuan CORS sama sekali? |
+
+**Pengaman yang melekat:** URL di dalam capture sendiri harus lolos
+scope gate — capture dari engagement lain tidak akan diterbangkan ke
+scope ini. `sessionrpc_max_requests` adalah budget keras (captures ×
+modes): run yang akan melebihinya **ditolak utuh** (fail-closed), bukan
+dipotong diam-diam. Modul ini `exploit` risk — konfirmasi interaktif
+atau `--yes` — dan default suite adalah `--dry-run` (`dry_run_default`),
+yang mencetak rencana tanpa mengirim apa pun.
+
+Sinyal yang menjadi finding: ACAO memantulkan origin arbitrary (low),
+preflight mengizinkan origin penyerang (low), cookie-only auth diterima
+(low), rantai refleksi ACAO + `Allow-Credentials` = cross-origin read
+terotentikasi (medium), request terotentikasi dieksekusi untuk origin
+penyerang (medium).
+
+**Cara pakai:** lewat CLI target adalah **host** — modul mengambil capture
+yang cocok dari `sessionrpc_captures_dir` dan tetap men-scope-gate URL
+di dalamnya. Pemakaian programatik (atau dari tool lain) menerima path
+file capture atau folder berisi `*.sh` sebagai target.
+
+Config: `modules.sessionrpc` — `sessionrpc_modes` (default
+`origin,authstrip,attacker`), `sessionrpc_evil_origin`
+(`https://evil.example`), `sessionrpc_timeout_sec` (30),
+`sessionrpc_delay_sec` (1.0), `sessionrpc_max_requests` (12),
+`sessionrpc_captures_dir` (`""` — wajib diisi untuk pemakaian CLI
+berbasis host; simpan capture di luar repo karena berisi sesi).
+
+```bash
+python -m saber scan www.wing.com --modules sessionrpc --dry-run   # lihat rencana replay
+python -m saber scan www.wing.com --modules sessionrpc --yes        # jalankan replay
+```
+
 ## Bentuk target yang diterima
 
 Scope gate (dan semua modul) menerima bentuk berikut:
@@ -806,6 +864,7 @@ Scope gate (dan semua modul) menerima bentuk berikut:
 | IPv6 | `[2001:db8::1]` | wajib kurung siku |
 | CIDR | `10.10.14.0/24` | auto-expand jadi 254 host (skip `.0`/`.255`) |
 | GitHub owner | `github.com/acme` | **hanya ghrecon** — bukan hostname |
+| File capture | `C:\captures\rpc.sh` | **hanya sessionrpc (pemakaian programatik)** — path ke capture cURL (folder = semua `*.sh`); lewat CLI, target = host dan capture diambil dari `sessionrpc_captures_dir`; URL di dalam capture yang di-scope-gate |
 
 **Bare host (tanpa scheme):** modul web (vulnscan, nikto, xray, webexplore)
 mem-probe wire dulu — https kalau 443 menerima TLS, else http kalau 80
