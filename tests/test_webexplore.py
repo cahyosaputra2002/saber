@@ -353,6 +353,73 @@ def test_js_intel_not_injected_into_findings_of_html_pages(
     )
 
 
+KEVLAR_URL = (
+    f"{BASE}/s/_/ytmainappweb/_/js/k=ytmainappweb.kevlar_base/m=kevlar_base_module"
+)
+
+
+def test_js_intel_harvested_when_content_type_is_javascript(ctx: ModuleContext) -> None:
+    """YouTube serves its largest JS bundle at a path that does NOT end in
+    .js: /s/_/ytmainappweb/_/js/k=.../m=kevlar_base_module. The production
+    crawl of www.youtube.com fetched kevlar_base as an endpoint but the
+    extension gate silently skipped the biggest recon surface on the host.
+    A served Content-Type of text/javascript is the authoritative signal —
+    real CDNs (Google's included) set it on such bundles."""
+    index = (
+        "<!DOCTYPE html><html><body>"
+        f'<a href="{KEVLAR_URL}">Bundle</a>'
+        '<a href="/esm-bundle">ESM</a>'
+        "</body></html>"
+    )
+    http = FakeHttp(
+        _site(
+            **{
+                BASE: (200, index, {"Server": "nginx/1.25"}),
+                KEVLAR_URL: (200, JS_INTEL_BODY, {"Content-Type": "text/javascript"}),
+                f"{BASE}/esm-bundle": (
+                    200,
+                    JS_INTEL_BODY,
+                    {"Content-Type": "application/javascript; charset=utf-8"},
+                ),
+            }
+        )
+    )
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    findings = [
+        f for f in ctx.evidence.findings_for(BASE) if f["title"].startswith("js intel")
+    ]
+    urls = {f["evidence"]["url"] for f in findings}
+    assert KEVLAR_URL in urls
+    assert f"{BASE}/esm-bundle" in urls
+
+
+def test_html_with_html_content_type_is_never_scanned_even_if_linked(
+    ctx: ModuleContext,
+) -> None:
+    """Content-Type is a gate, not a free pass: a page served as text/html
+    that happens to carry a .js-ish path must not be scanned — markup is the
+    crawler's structural domain, and scanning it would double-report."""
+    http = FakeHttp(
+        _site(
+            **{
+                f"{BASE}/static/app.js": (
+                    200,
+                    "<html>google.internal.foo</html>",
+                    {"Content-Type": "text/html"},
+                )
+            }
+        )
+    )
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    assert not any(
+        f["title"].startswith("js intel") for f in ctx.evidence.findings_for(BASE)
+    )
+
+
 def test_endpoints_are_deduplicated(ctx: ModuleContext) -> None:
     """Two links to /contact with different queries = one endpoint."""
     http = FakeHttp(_site())

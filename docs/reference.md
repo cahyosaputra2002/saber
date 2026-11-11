@@ -296,7 +296,10 @@ $14.337–$148.000: realtimesupport, firefly, StubZero, eldar), host
 `*.googleapis.com`, dan nama RPC `google.internal.*` (pola proto-leak
 Brutecat). Tidak ada request tambahan — body sudah ada di tangan crawler;
 robots.txt finding juga menyimpan path disallow (`disallow_paths`), bukan
-hanya jumlahnya.
+hanya jumlahnya. Deteksi JS tidak hanya dari ekstensi `.js` — Content-Type
+`javascript` juga dikenali (bundle Google terbesar seperti kevlar_base
+YouTube hidup di path tanpa ekstensi `/s/_/ytmainappweb/_/js/k=…/m=…`;
+audit `webexplore.fetch` mencatat `content_type` setiap halaman).
 
 ```bash
 python -m saber scan 10.10.14.1 --modules webexplore

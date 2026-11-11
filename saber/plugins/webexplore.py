@@ -59,7 +59,6 @@ SENSITIVE_COMMENT_WORDS = frozenset(
 
 # Response headers that fingerprint the stack.
 TECH_HEADERS = ("Server", "X-Powered-By", "X-AspNet-Version")
-
 # Recon intel hiding in fetched JavaScript bodies (Google VRP 2025-26 bug
 # class: $14,337 realtimesupport via a public API key in a chat widget,
 # $100k firefly / $148k StubZero via clients6 hosts and google.internal.*
@@ -72,6 +71,31 @@ _JS_INTEL_PATTERNS: dict[str, "re.Pattern[str]"] = {
     "google_internal_rpc": re.compile(r"google\.internal\.[a-z0-9]+(?:\.[a-z0-9]+)*"),
 }
 _JS_INTEL_MAX_VALUES = 20
+
+
+def _header(headers: dict[str, str], name: str) -> str:
+    """Case-insensitive header lookup — providers do not normalize case."""
+    for k, v in headers.items():
+        if k.lower() == name.lower():
+            return v
+    return ""
+
+
+def _is_javascript(path: str, headers: dict[str, str]) -> bool:
+    """True when the fetched page IS JavaScript. Extension alone is not
+    enough: Google's biggest bundles live at extension-less paths like
+    /s/_/ytmainappweb/_/js/k=.../m=kevlar_base_module and are only
+    recognizable by their served Content-Type (found on the production
+    www.youtube.com crawl — kevlar_base was fetched as an endpoint and
+    silently skipped by the .js gate). A served text/html overrides a
+    .js-looking path: the served type is authoritative."""
+    ctype = _header(headers, "Content-Type").lower()
+    if "javascript" in ctype:
+        return True
+    if "html" in ctype:
+        return False
+    return path.endswith(".js")
+
 
 ROBOTS_PATH = "/robots.txt"
 SITEMAP_PATH = "/sitemap.xml"
@@ -571,7 +595,7 @@ class WebExplorePlugin(SaberPlugin):
         # keys and internal-API hosts live in it (the $14k-$148k clients6
         # bug class was found exactly this way). The body is already in
         # hand: harvest the intel, no extra request.
-        if path.endswith(".js"):
+        if _is_javascript(path, headers):
             self._harvest_js_intel(url, body, ctx, target, state)
 
         # Sensitive query parameter: record the NAME only — never the value,
@@ -684,7 +708,12 @@ class WebExplorePlugin(SaberPlugin):
                 actor=self.name,
                 action="webexplore.fetch",
                 target=target,
-                detail={"url": url, "status": resp.status, "depth": depth},
+                detail={
+                    "url": url,
+                    "status": resp.status,
+                    "depth": depth,
+                    "content_type": _header(resp.headers, "Content-Type"),
+                },
             )
             if resp.error:
                 continue  # 4xx/5xx/connection failure: skip the page, move on
