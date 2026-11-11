@@ -293,13 +293,17 @@ dibaca untuk intel recon — kunci API Google (`AIzaSy…`, finding
 `js intel: google_api_key`), host `*.clients6.google.com` (alias API
 internal Google yang menerima cookie login google.com — kelas bug VRP
 $14.337–$148.000: realtimesupport, firefly, StubZero, eldar), host
-`*.googleapis.com`, dan nama RPC `google.internal.*` (pola proto-leak
-Brutecat). Tidak ada request tambahan — body sudah ada di tangan crawler;
-robots.txt finding juga menyimpan path disallow (`disallow_paths`), bukan
-hanya jumlahnya. Deteksi JS tidak hanya dari ekstensi `.js` — Content-Type
-`javascript` juga dikenali (bundle Google terbesar seperti kevlar_base
-YouTube hidup di path tanpa ekstensi `/s/_/ytmainappweb/_/js/k=…/m=…`;
-audit `webexplore.fetch` mencatat `content_type` setiap halaman).
+`*.googleapis.com`, nama RPC `google.internal.*` (pola proto-leak
+Brutecat), dan **path endpoint innertube `/youtubei/vN/…`** — backend
+innertube YouTube juga dilayankan di host app-nya sendiri, jadi path
+itu permukaan dalam-scope (beda dari `youtubei.googleapis.com` yang
+out of scope). Tidak ada request tambahan — body sudah ada di tangan
+crawler; robots.txt finding juga menyimpan path disallow
+(`disallow_paths`), bukan hanya jumlahnya. Deteksi JS tidak hanya dari
+ekstensi `.js` — Content-Type `javascript` juga dikenali (bundle
+Google terbesar seperti kevlar_base YouTube hidup di path tanpa
+ekstensi `/s/_/ytmainappweb/_/js/k=…/m=…`; audit `webexplore.fetch`
+mencatat `content_type` setiap halaman).
 
 ```bash
 python -m saber scan 10.10.14.1 --modules webexplore

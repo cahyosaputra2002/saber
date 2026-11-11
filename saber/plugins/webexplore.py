@@ -69,6 +69,11 @@ _JS_INTEL_PATTERNS: dict[str, "re.Pattern[str]"] = {
     "clients6_host": re.compile(r"https?://[a-z0-9-]+\.clients6\.google\.com\b"),
     "googleapis_host": re.compile(r"https?://[a-z0-9-]+\.googleapis\.com\b"),
     "google_internal_rpc": re.compile(r"google\.internal\.[a-z0-9]+(?:\.[a-z0-9]+)*"),
+    # Innertube endpoints are served on the app's own host too: an
+    # *.youtube.com engagement covers /youtubei/v1/... paths, while
+    # youtubei.googleapis.com is out of scope — the path literal is the
+    # in-scope pointer to the backend surface.
+    "innertube_endpoint": re.compile(r"/youtubei/v[0-9]+/[a-zA-Z0-9_]+"),
 }
 _JS_INTEL_MAX_VALUES = 20
 

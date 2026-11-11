@@ -310,6 +310,12 @@ JS_INTEL_BODY = """var config = {
 };
 """
 
+INNERTUBE_BODY = """var c = {
+  browse: "/youtubei/v1/browse",
+  player: "/youtubei/v1/player"
+};
+"""
+
 
 def test_js_body_intel_is_harvested(ctx: ModuleContext) -> None:
     """A crawled same-host JS body is public recon material: Google VRP bugs
@@ -335,6 +341,30 @@ def test_js_body_intel_is_harvested(ctx: ModuleContext) -> None:
     clients6 = [f for f in findings if f["title"].endswith("clients6_host")][0]
     assert clients6["evidence"]["values"] == [
         "https://realtimesupport.clients6.google.com"
+    ]
+
+
+def test_js_intel_innertube_endpoint_on_same_host_is_harvested(
+    ctx: ModuleContext,
+) -> None:
+    """YouTube's innertube backend is also served on the app's own host:
+    /youtubei/v1/... under *.youtube.com is in engagement scope, unlike
+    youtubei.googleapis.com. A path literal in a same-host JS body points
+    at where that backend lives, and is exactly the shape a canary GET
+    decision needs — the same harvest, zero extra requests."""
+    http = FakeHttp(_site(**{f"{BASE}/static/app.js": (200, INNERTUBE_BODY, {})}))
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    findings = [
+        f for f in ctx.evidence.findings_for(BASE) if f["title"].startswith("js intel")
+    ]
+    kinds = {f["title"].split(": ", 1)[1] for f in findings}
+    assert "innertube_endpoint" in kinds
+    endpoints = [f for f in findings if f["title"].endswith("innertube_endpoint")][0]
+    assert endpoints["evidence"]["values"] == [
+        "/youtubei/v1/browse",
+        "/youtubei/v1/player",
     ]
 
 
