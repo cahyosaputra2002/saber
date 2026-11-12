@@ -18,11 +18,18 @@ honors dry_run) and scope-gated on the CAPTURE'S OWN URL: a capture from
 another engagement can never fly against this scope's rules. Response
 bodies are never classified or recorded: they may carry the operator's
 private data, and every verdict this module emits is derivable from
-status + CORS headers.
+status + CORS headers. ONE controlled exception exists: the `tokenleak`
+mode (Fase 9), which scans the operator's OWN session body for live
+session-token patterns and reports only the matched pattern NAMES —
+never values, offsets, or body excerpts. Which endpoint carries a
+gsessionid in its body is the question that mode answers; whether a
+cross-origin page may READ that body is answered separately by the
+origin/attacker deltas (one delta per run stays the module contract).
 """
 
 from __future__ import annotations
 
+import re
 import shlex
 import time
 from dataclasses import asdict, dataclass, field
@@ -34,7 +41,15 @@ from ..core.http import HttpProvider, RealHttp
 from ..core.plugin import ModuleContext, SaberPlugin
 from ..core.registry import registry
 
-MODES = ("origin", "authstrip", "attacker", "preflight", "simple", "orignull")
+MODES = (
+    "origin",
+    "authstrip",
+    "attacker",
+    "preflight",
+    "simple",
+    "orignull",
+    "tokenleak",
+)
 DEFAULT_EVIL_ORIGIN = "https://evil.example"  # RFC 2606 reserved TLD
 DEFAULT_TIMEOUT_SEC = 30
 DEFAULT_DELAY_SEC = 1.0
@@ -66,6 +81,36 @@ _MUTATING_METHODS = frozenset({"delete", "put", "patch"})
 # omitted because an attacker cannot mint an origin-bound hash (that
 # omission is precisely what the authstrip/attacker deltas test server-side).
 _ATTACKER_OMITTED = frozenset({"cookie", "origin", "referer", "authorization"})
+
+# Session-token names Google authenticated bodies may carry (the Fase 9
+# gsessionid hunt). tokenleak answers ONE question — does this body expose
+# a live session identifier? — so only NAMES ever leave the scanner: no
+# values, no offsets, no excerpts. JSON object, grpc-web nested-array, and
+# query-string shapes all place a separator (':', '=', ',') between the
+# name and its value; the {min,} floor rejects bare keys with empty values.
+_TOKEN_PATTERN_NAMES = ("gsessionid", "SAPISID", "APISID", "HSID", "SSID", "MSSID")
+_TOKEN_VALUE_MIN_LEN = 6
+_TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (
+        name,
+        re.compile(
+            rf"\b{re.escape(name)}\b[\"']?\s*[:=,]\s*[\"']?"
+            rf"[A-Za-z0-9_\-]{{{_TOKEN_VALUE_MIN_LEN},}}",
+            re.IGNORECASE,
+        ),
+    )
+    for name in _TOKEN_PATTERN_NAMES
+)
+
+
+def scan_token_patterns(body: str) -> list[str]:
+    """Matched session-token NAMES in a response body (values never
+    extracted). \"gsessionid\" in an object, nested array, or query
+    string all count; an empty or absent value does not."""
+
+    if not body:
+        return []
+    return [name for name, pattern in _TOKEN_PATTERNS if pattern.search(body)]
 
 
 # ---------- capture parsing ----------
@@ -229,10 +274,19 @@ def build_request(capture: Capture, mode: str, evil_origin: str) -> PreparedRequ
                  cookies still attach. 2xx = the RPC was executed for
                  an opaque origin; ACAO echoing "null" + Allow-Credentials
                  = credentialed read from a sandboxed iframe.
+    tokenleak  - NO delta: the capture replays verbatim on the operator's
+                 own session (Origin/Authorization untouched) so the
+                 operator's OWN response body can be scanned for live
+                 session-token patterns. One question: does this endpoint
+                 return a gsessionid-class identifier in its body?
+                 Cross-origin readability is a separate delta's job.
     """
     if mode not in MODES:
         raise ValueError(f"unknown sessionrpc mode: {mode}")
     headers = normalize_headers(capture.headers)
+
+    if mode == "tokenleak":
+        return PreparedRequest(capture.method, capture.url, headers, capture.body)
 
     if mode == "origin":
         headers = {k: v for k, v in headers.items() if k.lower() != "origin"}
@@ -585,6 +639,9 @@ class SessionRpcPlugin(SaberPlugin):
                         "status": resp.status,
                     },
                 )
+                # tokenleak reads the operator's OWN body; only matched
+                # pattern names are kept — never values or excerpts.
+                tokens = scan_token_patterns(resp.body) if mode == "tokenleak" else []
                 results.append(
                     SessionRpcResult(
                         capture=cap.source,
@@ -598,7 +655,14 @@ class SessionRpcPlugin(SaberPlugin):
                     ).to_dict()
                 )
                 self._record_findings(
-                    cap.url, verdict, mode, resp.status, cors, ctx, seen_findings
+                    cap.url,
+                    verdict,
+                    mode,
+                    resp.status,
+                    cors,
+                    ctx,
+                    seen_findings,
+                    tokens,
                 )
 
         return {"module": self.name, "results": results, "requests_sent": sent}
@@ -700,8 +764,23 @@ class SessionRpcPlugin(SaberPlugin):
         cors: dict[str, str],
         ctx: ModuleContext,
         seen: set[tuple[str, str]],
+        tokens: list[str] | None = None,
     ) -> None:
         signals: list[tuple[str, str]] = []
+        if tokens:
+            # A live session identifier rides the authenticated body —
+            # the Fase 9 gsessionid hunt. Pattern NAMES only: the value
+            # stays in the response (never in evidence). Readability by
+            # a cross-origin page is proven separately (origin/attacker).
+            signals.append(
+                (
+                    "low",
+                    "Session token in response body: authenticated endpoint "
+                    "returns a live session identifier ("
+                    + ", ".join(tokens)
+                    + ") — cross-origin readability is a separate test",
+                )
+            )
         if verdict.misconfig_chain:
             signals.append(
                 (
@@ -754,6 +833,7 @@ class SessionRpcPlugin(SaberPlugin):
                         "status": status,
                         "cors": cors,
                         "classification": verdict.to_dict(),
+                        "token_patterns": list(tokens) if tokens else [],
                         "requests_sent": 1,
                     },
                 )

@@ -16,6 +16,7 @@ behavior that made it decisive:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ from saber.plugins.sessionrpc import (
     non_simple_headers,
     normalize_headers,
     parse_curl,
+    scan_token_patterns,
 )
 
 
@@ -799,3 +801,82 @@ def test_run_orignull_mode_finds_opaque_origin_chain(tmp_path) -> None:
     fs = findings(ctx)
     assert any(f["severity"] == "medium" for f in fs)
     assert out["requests_sent"] == 1
+
+
+# ---------- tokenleak mode (Fase 9: which endpoint returns a session
+# token in the operator's own response body; readability is a separate
+# origin/attacker delta, one delta per run stays the module contract) ----------
+
+
+def test_build_request_tokenleak_replays_capture_verbatim() -> None:
+    """tokenleak applies NO delta: the capture replays on the operator's
+    own session (Origin and Authorization stay intact) so the operator's
+    OWN body can be scanned."""
+    cap = parse_curl(sample_curl())
+    assert cap is not None
+    pre = build_request(cap, "tokenleak", DEFAULT_EVIL_ORIGIN)
+    assert pre.method == "POST"
+    assert pre.url == CAPTURE_URL
+    assert pre.headers["Origin"] == "https://www.wing.com"
+    assert pre.headers["Authorization"] == "SAPISIDHASH 00000 fake"
+    assert "Cookie" in pre.headers
+
+
+def test_scan_token_patterns_flags_gsessionid_in_object() -> None:
+    body = '{"other": 1, "gsessionid": "0123456789abcdef"}'
+    assert scan_token_patterns(body) == ["gsessionid"]
+
+
+def test_scan_token_patterns_flags_nested_array_form() -> None:
+    """grpc-web/protobuf-json nests gsessionid in arrays, not objects."""
+    body = '[["w2",["demo"],["gsessionid","0123456789abcdef"]]]'
+    assert scan_token_patterns(body) == ["gsessionid"]
+
+
+def test_scan_token_patterns_flags_query_string_form() -> None:
+    body = "ok\n  gsessionid=0123456789abcdef&x=1"
+    assert scan_token_patterns(body) == ["gsessionid"]
+
+
+def test_scan_token_patterns_clean_body_yields_nothing() -> None:
+    body = '{"items": [1, 2], "next": "page"}'
+    assert scan_token_patterns(body) == []
+
+
+def test_scan_token_patterns_requires_a_real_value() -> None:
+    """Mutation guard: a bare key with an empty value is not a token leak."""
+    body = '{"gsessionid": ""}'
+    assert scan_token_patterns(body) == []
+
+
+def test_run_tokenleak_records_pattern_names_not_values(tmp_path) -> None:
+    """The finding carries matched pattern NAMES ONLY — the token value
+    must never surface in any finding, result, or audit entry."""
+    cap = write_capture(tmp_path)
+    secret = "0123456789abcdefGSESSIONSECRETVALUE"
+    http = FakeReplayHttp(
+        {
+            ("POST", CAPTURE_URL): HttpResponse(
+                status=200,
+                url=CAPTURE_URL,
+                body='{"gsessionid": "' + secret + '"}',
+            )
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = SessionRpcPlugin(http=http, modes=["tokenleak"], delay_sec=0).run([cap], ctx)
+    fs = findings(ctx)
+    assert out["requests_sent"] == 1
+    assert len(fs) == 1
+    f = fs[0]
+    assert "gsessionid" in f["evidence"]["token_patterns"]
+    blob = json.dumps(out) + json.dumps(fs) + json.dumps(audit_actions(ctx))
+    assert secret not in blob
+
+
+def test_run_tokenleak_clean_body_records_no_finding(tmp_path) -> None:
+    cap = write_capture(tmp_path)
+    http = FakeReplayHttp({("POST", CAPTURE_URL): ok(CAPTURE_URL, 200)})
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    SessionRpcPlugin(http=http, modes=["tokenleak"], delay_sec=0).run([cap], ctx)
+    assert findings(ctx) == []

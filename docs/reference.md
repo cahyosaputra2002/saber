@@ -150,7 +150,7 @@ target, dan perintah laporan — evidence/secret tidak pernah masuk chat.
 | `rdns` | passive | Reverse-DNS enrichment: hostname per IP/CIDR via ip.thc.org | tidak ada (query ke ip.thc.org) |
 | `ctlogs` | passive | Enumerasi subdomain dari Certificate Transparency (crt.sh) + suffix-filter anti-typosquat | tidak ada (query ke crt.sh) |
 | `probe` | active | First touch HTTP: **tepat 1 GET per target** — status, redirect, server tech, cookie flags, security headers, body error non-2xx (excerpt) | tidak ada |
-| `sessionrpc` | exploit | Replay terotentikasi delta-tunggal dari capture cURL: 1 modifikasi per mode (origin/authstrip/attacker/preflight/simple/orignull), klasifikasi CORS dari status + header saja, budget keras fail-closed | capture cURL (berisi sesi) |
+| `sessionrpc` | exploit | Replay terotentikasi delta-tunggal dari capture cURL: 1 modifikasi per mode (origin/authstrip/attacker/preflight/simple/orignull/tokenleak), klasifikasi CORS dari status + header saja, budget keras fail-closed; `tokenleak` = delta-nol: replay verbatim sesi sendiri, body sendiri dipindai pola token sesi (nama pola saja, nilai tak pernah keluar) | capture cURL (berisi sesi) |
 | `cdpcapture` | active | Panen request terotentikasi dari sesi browser operator via CDP: navigasi halaman (0 crafted request — observasi browsing biasa), capture RPC yang replayable sebagai file cURL, sintesis Cookie dari getAllCookies saat race extraInfo | `websocket-client` + Chrome dgn `--remote-debugging-port` |
 
 ### `recon`
@@ -820,6 +820,7 @@ cookie-only, cookie SameSite=None — 8 crafted request pada akun sendiri).
 | `preflight` | OPTIONS murni header CORS | apakah gerbang preflight mengizinkan fetch penyerang (method + header kustom)? |
 | `simple` | form-POST (tanpa header kustom, `text/plain`) | apakah CSRF bisa terjadi tanpa bantuan CORS sama sekali? |
 | `orignull` | `Origin: null`, tanpa Referer, tanpa hash, cookie tetap | apakah RPC dieksekusi untuk origin opaque (iframe bersandbox)? Ada ACAO yang memantulkan `null` + Allow-Credentials? (opt-in; tidak ada di default modes) |
+| `tokenleak` | tidak ada delta — replay verbatim sesi sendiri | apakah endpoint terotentikasi mengembalikan identifier sesi (`gsessionid`/SAPISID-class) di body? Nama pola saja yang dilaporkan; keterbacaan cross-origin adalah pekerjaan mode origin/attacker terpisah (opt-in; Fase 9) |
 
 **Pengaman yang melekat:** URL di dalam capture sendiri harus lolos
 scope gate — capture dari engagement lain tidak akan diterbangkan ke

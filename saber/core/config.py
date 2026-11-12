@@ -234,9 +234,11 @@ DEFAULT_CONFIG = {
         # --- sessionrpc (authenticated single-delta replay of captures) ----
         # Exploit-risk module: replays captured authenticated requests with
         # one delta per mode and classifies the response from CORS headers.
-        # modes = subset of origin|authstrip|attacker|preflight|simple; the
-        # default triple is the engagement-proven minimum, max_requests is a
-        # hard planned-requests budget (captures x modes), fail-closed.
+        # modes = subset of origin|authstrip|attacker|preflight|simple|
+        # orignull|tokenleak; the default triple is the engagement-proven
+        # minimum, max_requests is a hard planned-requests budget
+        # (captures x modes), fail-closed. tokenleak replays verbatim and
+        # scans the operator's own body for session-token NAMES only.
         "sessionrpc": {
             "modes": ["origin", "authstrip", "attacker"],
             "evil_origin": "https://evil.example",
