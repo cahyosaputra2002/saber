@@ -52,6 +52,7 @@ _MODULES = [
     "saber.plugins.wpa",
     "saber.plugins.hashcrack",
     "saber.plugins.webverify",
+    "saber.plugins.frameaudit",
     "saber.plugins.wireless",
     "saber.plugins.accesscontrol",
     "saber.plugins.sessionrpc",
@@ -270,6 +271,21 @@ def scan(
                     + (" [down]" if res.get("down") else "")
                     + (" [dry-run]" if res.get("dry_run") else "")
                 )
+            elif (
+                "classification" in res and "framing" in res["classification"]
+            ):  # frameaudit
+                cl = res["classification"]
+                typer.echo(
+                    f"    {res['target']}: framing={cl.get('framing', '?')}"
+                    f" referrer={cl.get('referrer_policy', '?')}"
+                    f" cookies={cl.get('cookie_count', 0)}"
+                    + (" [dry-run]" if res.get("dry_run") else "")
+                )
+                if res.get("error"):
+                    typer.echo(f"      [!] {res['error']}")
+                for f in res["findings"]:
+                    sev = str(f.get("severity", "info")).upper()
+                    typer.echo(f"      [{sev}] {f.get('title', 'finding')}")
             elif "findings" in res and isinstance(res["findings"], list):
                 typer.echo(
                     f"    {res['target']}: {len(res['findings'])} finding(s)"

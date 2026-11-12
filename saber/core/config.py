@@ -166,6 +166,13 @@ DEFAULT_CONFIG = {
             "max_requests": 0,
             "families": [],
         },
+        # frameaudit: framing/isolation-protection audit. Satu plain GET per
+        # target; verdict dibaca dari header respons saja (body tak pernah
+        # diperiksa/direkam). Meng-audit kelas clickjacking + intel referrer/
+        # COOP/COEP/CORP/cookie-flags untuk riset kebocoran session-id.
+        "frameaudit": {
+            "timeout_sec": 15,
+        },
         # wireless: read-only netsh WiFi site survey (Windows only).
         "wireless": {"timeout_sec": 25},
         "hydra": {
@@ -366,6 +373,8 @@ class GuardrailConfig:
     webverify_time_threshold: float = 4.0
     webverify_max_requests: int = 0  # 0 = no budget cap
     webverify_families: list = field(default_factory=list)  # kosong = semua family
+    # --- frameaudit (framing/isolation header audit, 1 GET per target) ------
+    frameaudit_timeout_sec: int = 15
     # --- wireless (read-only netsh site survey, Windows) -------------------
     wireless_timeout_sec: int = 25
     hydra_binary: str | None = None
@@ -508,6 +517,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     wpa_mod = mods.get("wpa") or {}
     hashcrack_mod = mods.get("hashcrack") or {}
     webverify_mod = mods.get("webverify") or {}
+    frameaudit_mod = mods.get("frameaudit") or {}
     wireless_mod = mods.get("wireless") or {}
     hydra_mod = mods.get("hydra") or {}
     capture_mod = mods.get("capture") or {}
@@ -885,6 +895,11 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         webverify_families=list(
             webverify_mod.get(
                 "families", DEFAULT_CONFIG["modules"]["webverify"]["families"]
+            )
+        ),
+        frameaudit_timeout_sec=int(
+            frameaudit_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["frameaudit"]["timeout_sec"]
             )
         ),
         wireless_timeout_sec=int(
