@@ -849,6 +849,25 @@ def test_scan_token_patterns_requires_a_real_value() -> None:
     assert scan_token_patterns(body) == []
 
 
+def test_scan_token_patterns_flags_anonymous_protojson_sid() -> None:
+    """chooseServer answers in protojson: the channel sid rides as a BARE
+    array element (43-char base64url), no key name anywhere."""
+    body = '[["YyxpmNhnUjR3s1test123XyZab9W2qLm4CdEfGHiJ5K", 3, 10000]]'
+    assert scan_token_patterns(body) == ["gsessionid-candidate"]
+
+
+def test_scan_token_patterns_lowercase_only_string_is_not_sid_candidate() -> None:
+    """Mutation guard: a 43-char lowercase-only string is not a random
+    sid (random base64url mixes cases + digits)."""
+    body = '[["yellowsunshineoverthehilltodayismorning", 3, 10000]]'
+    assert scan_token_patterns(body) == []
+
+
+def test_scan_token_patterns_wrong_length_string_is_not_sid_candidate() -> None:
+    body = '[["YyxpmNhnUjR3s1testXyZab9W2qLm4Cplusmore", 3, 10000]]'
+    assert "gsessionid-candidate" not in scan_token_patterns(body)
+
+
 def test_run_tokenleak_records_pattern_names_not_values(tmp_path) -> None:
     """The finding carries matched pattern NAMES ONLY — the token value
     must never surface in any finding, result, or audit entry."""
@@ -880,3 +899,25 @@ def test_run_tokenleak_clean_body_records_no_finding(tmp_path) -> None:
     ctx = make_ctx(tmp_path, ["*.wing.com"])
     SessionRpcPlugin(http=http, modes=["tokenleak"], delay_sec=0).run([cap], ctx)
     assert findings(ctx) == []
+
+
+def test_run_tokenleak_anonymous_protojson_sid_records_candidate(tmp_path) -> None:
+    """chooseServer-style protojson body: the CANDIDATE sid is flagged.
+    The value itself must stay out of every record the module writes."""
+    cap = write_capture(tmp_path)
+    sid = "YyxpmNhnUjR3s1test123XyZab9W2qLm4CdEfGHiJ5K"
+    http = FakeReplayHttp(
+        {
+            ("POST", CAPTURE_URL): HttpResponse(
+                status=200,
+                url=CAPTURE_URL,
+                body="[[" + json.dumps(sid) + ", 3, 10000]]",
+            )
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = SessionRpcPlugin(http=http, modes=["tokenleak"], delay_sec=0).run([cap], ctx)
+    fs = findings(ctx)
+    assert len(fs) == 1
+    assert "gsessionid-candidate" in fs[0]["evidence"]["token_patterns"]
+    assert sid not in json.dumps(out) + json.dumps(fs)

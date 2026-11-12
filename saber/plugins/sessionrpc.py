@@ -29,6 +29,7 @@ origin/attacker deltas (one delta per run stays the module contract).
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import time
@@ -106,11 +107,53 @@ _TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 def scan_token_patterns(body: str) -> list[str]:
     """Matched session-token NAMES in a response body (values never
     extracted). \"gsessionid\" in an object, nested array, or query
-    string all count; an empty or absent value does not."""
+    string all count; an empty or absent value does not. A BARE 43-char
+    mixed-case base64url leaf in a protojson array is reported as
+    \"gsessionid-candidate\": chooseServer-style clients6 answers carry
+    the channel sid that way (no key name anywhere), and only a channel
+    replay with it can turn the candidate into a confirmed sid."""
 
     if not body:
         return []
-    return [name for name, pattern in _TOKEN_PATTERNS if pattern.search(body)]
+    found = [name for name, pattern in _TOKEN_PATTERNS if pattern.search(body)]
+    if _protojson_sid_candidate(body):
+        found.append("gsessionid-candidate")
+    return found
+
+
+_PROTOJSON_SID_LEN = 43
+_BASE64URL_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+)
+
+
+def _protojson_sid_candidate(body: str) -> bool:
+    """True when the parsed body carries an anonymous 43-char base64url
+    string leaf that mixes cases (a random 32-byte base64url encoding —
+    the chooseServer channel-sid shape). Lowercase-only or wrong-length
+    leaves do not qualify (mutation-guarded in tests)."""
+
+    try:
+        parsed = json.loads(body)
+    except (ValueError, TypeError):
+        return False
+
+    def leaves(node: Any):
+        if isinstance(node, dict):
+            for v in node.values():
+                yield from leaves(v)
+        elif isinstance(node, list):
+            for v in node:
+                yield from leaves(v)
+        elif isinstance(node, str):
+            yield node
+
+    for s in leaves(parsed):
+        if len(s) != _PROTOJSON_SID_LEN or not set(s) <= _BASE64URL_CHARS:
+            continue
+        if s.lower() != s and s.upper() != s and any(c.isdigit() for c in s):
+            return True
+    return False
 
 
 # ---------- capture parsing ----------
@@ -772,15 +815,27 @@ class SessionRpcPlugin(SaberPlugin):
             # the Fase 9 gsessionid hunt. Pattern NAMES only: the value
             # stays in the response (never in evidence). Readability by
             # a cross-origin page is proven separately (origin/attacker).
-            signals.append(
-                (
-                    "low",
-                    "Session token in response body: authenticated endpoint "
-                    "returns a live session identifier ("
-                    + ", ".join(tokens)
-                    + ") — cross-origin readability is a separate test",
+            if tokens == ["gsessionid-candidate"]:
+                # Anonymous protojson sid shape (chooseServer-style):
+                # only a channel replay with it can confirm the sid.
+                signals.append(
+                    (
+                        "low",
+                        "Candidate session token in response body: anonymous "
+                        "43-char base64url identifier (protojson array — confirm "
+                        "via channel replay)",
+                    )
                 )
-            )
+            else:
+                signals.append(
+                    (
+                        "low",
+                        "Session token in response body: authenticated endpoint "
+                        "returns a live session identifier ("
+                        + ", ".join(tokens)
+                        + ") — cross-origin readability is a separate test",
+                    )
+                )
         if verdict.misconfig_chain:
             signals.append(
                 (
