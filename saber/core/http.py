@@ -20,13 +20,20 @@ DEFAULT_TIMEOUT = 15.0
 
 @dataclass
 class HttpResponse:
-    """A single fetched page. `final_url` follows redirects."""
+    """A single fetched page. `final_url` follows redirects.
+
+    `raw_headers` keeps every header line as received, duplicates included
+    (multiple Set-Cookie or Content-Security-Policy lines), in arrival order.
+    The `headers` dict collapses duplicates to the last value, so
+    multi-value-aware callers read `raw_headers` when the provider fills it.
+    """
 
     status: int
     url: str
     body: str
     headers: dict[str, str] = field(default_factory=dict)
     error: str = ""
+    raw_headers: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -109,20 +116,24 @@ class RealHttp:
                 ctx = opener.open(req, timeout=timeout)  # nosec - trusted operator URL
             with ctx as resp:
                 payload = resp.read()
+                raw = [(k, v) for k, v in resp.headers.items()]
                 return HttpResponse(
                     status=resp.status,
                     url=resp.url,
                     body=payload.decode("utf-8", errors="replace"),
-                    headers={k: v for k, v in resp.headers.items()},
+                    headers={k: v for k, v in raw},
+                    raw_headers=raw,
                 )
         except HTTPError as exc:
             # 404/403 are results, not crashes — return the body the server sent.
             payload = exc.read() if hasattr(exc, "read") else b""
+            raw = [(k, v) for k, v in (exc.headers or {}).items()]
             return HttpResponse(
                 status=exc.code,
                 url=url,
                 body=payload.decode("utf-8", errors="replace"),
                 headers=dict(exc.headers or {}),
+                raw_headers=raw,
                 error=f"HTTP {exc.code}",
             )
         except (URLError, TimeoutError, OSError) as exc:
