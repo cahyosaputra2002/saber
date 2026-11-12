@@ -74,8 +74,29 @@ _JS_INTEL_PATTERNS: dict[str, "re.Pattern[str]"] = {
     # youtubei.googleapis.com is out of scope — the path literal is the
     # in-scope pointer to the backend surface.
     "innertube_endpoint": re.compile(r"/youtubei/v[0-9]+/[a-zA-Z0-9_]+"),
+    # DOM sink markers — static recon of message/sink plumbing, never a
+    # verdict on their own: a marker only says "this code path exists and
+    # is worth a look". eval()/Function() are dynamic-execution sinks;
+    # location.hash reads are the classic hash→sink delivery path (the
+    # same gsessionid-in-URL class the engagement is mapping).
+    "dom_eval_sink": re.compile(r"\beval\s*\("),
+    "dom_function_sink": re.compile(r"\bFunction\s*\("),
+    "location_hash_read": re.compile(r"\blocation\.hash\b"),
 }
 _JS_INTEL_MAX_VALUES = 20
+
+# postMessage listener plumbing: a listener whose handler never references
+# e.origin is a cross-origin message sink candidate (any origin can reach
+# it). A compiled bundle can validate in another chunk, so the absence of a
+# LOCAL reference is a triage cue, never a verdict — and a present reference
+# is recorded as info so the healthy case is visible too.
+_MESSAGE_LISTENER = re.compile(
+    r"addEventListener\s*\(\s*['\"]message['\"]|(?:window|self|globalThis)?\s*\.onmessage\s*="
+)
+_ORIGIN_CHECK = re.compile(r"\.origin\b|\[['\"]origin['\"]\]")
+_MESSAGE_LISTENER_WINDOW_LINES = 12
+_MESSAGE_LISTENER_WINDOW_CHARS = 800
+_MESSAGE_MAX_LISTENERS = 10
 
 
 def _header(headers: dict[str, str], name: str) -> str:
@@ -464,9 +485,10 @@ class WebExplorePlugin(SaberPlugin):
     ) -> None:
         """Read a fetched JavaScript body for recon intel: Google API keys,
         clients6 google.com hosts (Google's internal-API alias that accepts
-        google.com login cookies), googleapis endpoints, and
-        google.internal.* RPC names. Zero extra requests — the crawler
-        already fetched this body."""
+        google.com login cookies), googleapis endpoints,
+        google.internal.* RPC names, and DOM sink markers (eval/Function,
+        location.hash, postMessage listeners). Zero extra requests — the
+        crawler already fetched this body."""
         for kind, pattern in _JS_INTEL_PATTERNS.items():
             values = sorted({m.group(0) for m in pattern.finditer(body)})
             if not values:
@@ -482,6 +504,73 @@ class WebExplorePlugin(SaberPlugin):
                     "values": values[:_JS_INTEL_MAX_VALUES],
                     "truncated": len(values) > _JS_INTEL_MAX_VALUES,
                 },
+            )
+        self._harvest_message_listeners(url, body, ctx, target, state)
+
+    def _harvest_message_listeners(
+        self,
+        url: str,
+        body: str,
+        ctx: ModuleContext,
+        target: str,
+        state: CrawlState,
+    ) -> None:
+        """Locate window message listeners and whether the handler window
+        references `.origin` at all (minified or not, every form of origin
+        validation reads the property). Static analysis of a compiled bundle
+        cannot prove validation across chunks, so a missing LOCAL reference
+        is a LOW sink candidate and a present one an info note — never a
+        verdict on its own."""
+        found = 0
+        truncated = False
+        for match in _MESSAGE_LISTENER.finditer(body):
+            if found >= _MESSAGE_MAX_LISTENERS:
+                truncated = True
+                break
+            found += 1
+            line_no = body.count("\n", 0, match.start()) + 1
+            tail = body[match.end() :]
+            end = len(tail)
+            nl = 0
+            for i, ch in enumerate(tail):
+                if ch == "\n":
+                    nl += 1
+                    if nl >= _MESSAGE_LISTENER_WINDOW_LINES:
+                        end = i
+                        break
+            window = tail[: min(end, _MESSAGE_LISTENER_WINDOW_CHARS)]
+            snippet = (match.group(0) + window).strip().splitlines()[0][:200]
+            checked = bool(_ORIGIN_CHECK.search(window))
+            self._record(
+                ctx,
+                target,
+                state,
+                "info" if checked else "low",
+                (
+                    "postMessage listener with local .origin reference"
+                    if checked
+                    else "postMessage listener without local origin"
+                    " validation (sink candidate)"
+                ),
+                {
+                    "url": url,
+                    "line": line_no,
+                    "snippet": snippet,
+                    "origin_checked_locally": checked,
+                    "note": (
+                        "static marker: bundle chunks may validate elsewhere;"
+                        " the handler needs a manual check before any report"
+                    ),
+                },
+            )
+        if truncated:
+            self._record(
+                ctx,
+                target,
+                state,
+                "info",
+                "postMessage listeners: more than the recorded cap on this url",
+                {"url": url, "cap": _MESSAGE_MAX_LISTENERS},
             )
 
     def _harvest_comments(

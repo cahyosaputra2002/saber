@@ -756,3 +756,161 @@ def test_dry_run_audits_delay_sec(tmp_path) -> None:
         "SELECT detail FROM audit_log WHERE action='webexplore.dry_run'"
     ).fetchall()
     assert '"delay_sec": 1.25' in rows[0][0]
+
+
+# --------------------------------------------------------- DOM sink markers
+
+JS_DOM_SINK_BODY = (
+    'window.addEventListener("message", function(e) {\n'
+    "  var d = JSON.parse(e.data);\n"
+    '  document.getElementById("out").innerHTML = d.html;\n'
+    "});\n"
+    "window.onmessage = function (event) {\n"
+    '  if (event.origin !== "https://trusted.example") return;\n'
+    "  handle(event.data);\n"
+    "};\n"
+    'addMessageHandler("message", function (msg) { sink(msg.data); });\n'
+    "function run(code) { eval(code); }\n"
+    'var F = Function("return 1");\n'
+    "var h = location.hash;\n"
+    "var m = medieval(1);  // not an eval sink despite the substring\n"
+)
+
+LISTENER_BODY_NO_CHECK = (
+    'window.addEventListener("message", function(e) {\n  render(e.data);\n});\n'
+)
+
+
+def _js_kinds(ctx: ModuleContext) -> set[str]:
+    return {
+        f["title"].split(": ", 1)[1]
+        for f in ctx.evidence.findings_for(BASE)
+        if f["title"].startswith("js intel")
+    }
+
+
+def _listener_rows(ctx: ModuleContext) -> list[dict]:
+    return [
+        f
+        for f in ctx.evidence.findings_for(BASE)
+        if "postMessage listener" in f["title"]
+    ]
+
+
+def test_dom_sink_markers_harvested(ctx: ModuleContext) -> None:
+    """eval()/Function() and location.hash reads are the classic DOM sink
+    plumbing; a same-host JS body is public recon material and the crawler
+    already has it in hand. Markers are recorded as info intel — they say
+    the code path exists, nothing more."""
+    http = FakeHttp(_site(**{f"{BASE}/static/app.js": (200, JS_DOM_SINK_BODY, {})}))
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    kinds = _js_kinds(ctx)
+    assert "dom_eval_sink" in kinds
+    assert "dom_function_sink" in kinds
+    assert "location_hash_read" in kinds
+    # "medieval(" must not read as an eval sink
+    eval_row = [
+        f for f in ctx.evidence.findings_for(BASE) if "dom_eval_sink" in f["title"]
+    ][0]
+    assert eval_row["evidence"]["values"] == ["eval("]
+    assert eval_row["severity"] == "info"
+
+
+def test_postmessage_listener_without_origin_check_is_low(ctx: ModuleContext) -> None:
+    """A message handler whose window never references .origin accepts ANY
+    origin's messages — a cross-origin sink candidate. A compiled bundle may
+    validate in another chunk, so this is a LOW triage cue, never a verdict."""
+    http = FakeHttp(
+        _site(**{f"{BASE}/static/app.js": (200, LISTENER_BODY_NO_CHECK, {})})
+    )
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    rows = _listener_rows(ctx)
+    assert len(rows) == 1
+    assert rows[0]["severity"] == "low"
+    assert rows[0]["title"] == (
+        "postMessage listener without local origin validation (sink candidate)"
+    )
+    assert rows[0]["evidence"]["origin_checked_locally"] is False
+    assert rows[0]["evidence"]["line"] == 1
+    assert "addEventListener" in rows[0]["evidence"]["snippet"]
+    assert len(rows[0]["evidence"]["snippet"]) <= 200
+
+
+def test_postmessage_listener_with_origin_check_is_info(ctx: ModuleContext) -> None:
+    """The healthy case is recorded too: a handler validating event.origin is
+    an info row, so the intel map shows which listeners were checked."""
+    body = (
+        'window.addEventListener("message", function(event) {\n'
+        '  if (event.origin !== "https://trusted.example") return;\n'
+        "  handle(event.data);\n"
+        "});\n"
+    )
+    http = FakeHttp(_site(**{f"{BASE}/static/app.js": (200, body, {})}))
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    rows = _listener_rows(ctx)
+    assert len(rows) == 1
+    assert rows[0]["severity"] == "info"
+    assert rows[0]["title"] == "postMessage listener with local .origin reference"
+    assert rows[0]["evidence"]["origin_checked_locally"] is True
+
+
+def test_minified_origin_reference_still_detected(ctx: ModuleContext) -> None:
+    """Minified code keeps the .origin property read whatever the parameter
+    is named (t.origin), and a bracket spelling ["origin"] counts too."""
+    body = (
+        "window.onmessage=function(t){if(t.origin!==l)return;n(t.data)};\n"
+        'self.onmessage=function(x){q(x["origin"])&&r(x.data)};\n'
+    )
+    http = FakeHttp(_site(**{f"{BASE}/static/app.js": (200, body, {})}))
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    rows = _listener_rows(ctx)
+    assert len(rows) == 2
+    assert all(r["severity"] == "info" for r in rows)
+
+
+def test_postmessage_listeners_capped(ctx: ModuleContext) -> None:
+    """A bundle with many listeners produces a bounded set of findings plus
+    one cap note, not a finding storm."""
+    body = "".join(
+        f'w.addEventListener("message", function(e) {{ s{i}(e.data); }});\n'
+        for i in range(12)
+    )
+    http = FakeHttp(_site(**{f"{BASE}/static/app.js": (200, body, {})}))
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    rows = _listener_rows(ctx)
+    assert len(rows) == 11  # 10 listeners + 1 cap note
+    assert sum(1 for r in rows if r["severity"] == "low") == 10
+    cap = [r for r in rows if r["title"].startswith("postMessage listeners:")][0]
+    assert cap["evidence"]["cap"] == 10
+
+
+def test_dom_sink_harvest_targets_js_only(ctx: ModuleContext) -> None:
+    """An HTML page carrying a postMessage listener literal is markup the
+    crawler parses structurally — the sink harvest reads JS bodies."""
+    http = FakeHttp(
+        _site(
+            **{
+                BASE: (
+                    200,
+                    '<html><script>window.addEventListener("message",'
+                    "function(e){sink(e.data)});</script></html>",
+                    {},
+                )
+            }
+        )
+    )
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    assert _listener_rows(ctx) == []
+    assert "dom_eval_sink" not in _js_kinds(ctx)
