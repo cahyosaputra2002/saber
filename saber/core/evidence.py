@@ -59,11 +59,21 @@ class Finding:
     def to_row(self) -> tuple[float, str, str, str, str, str, str]:
         blob = json.dumps(self.evidence, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(blob.encode("utf-8")).hexdigest()
-        return (time.time(), self.module, self.target, self.severity, self.title, blob, digest)
+        return (
+            time.time(),
+            self.module,
+            self.target,
+            self.severity,
+            self.title,
+            blob,
+            digest,
+        )
 
 
 class EvidenceStore:
-    def __init__(self, path: str | Path, enabled: bool = True, hash_artifacts: bool = True) -> None:
+    def __init__(
+        self, path: str | Path, enabled: bool = True, hash_artifacts: bool = True
+    ) -> None:
         self.path = Path(path)
         self.enabled = enabled
         self.hash_artifacts = hash_artifacts
@@ -99,8 +109,7 @@ class EvidenceStore:
             return []
         assert self._conn is not None
         rows = self._conn.execute(
-            "SELECT DISTINCT actor FROM audit_log WHERE actor != 'cli'"
-            " ORDER BY actor"
+            "SELECT DISTINCT actor FROM audit_log WHERE actor != 'cli' ORDER BY actor"
         ).fetchall()
         return [r[0] for r in rows]
 
@@ -128,8 +137,16 @@ class EvidenceStore:
             (target,),
         ).fetchall()
         return [
-            {"id": r[0], "ts": r[1], "module": r[2], "target": r[3], "severity": r[4],
-             "title": r[5], "evidence": json.loads(r[6]), "hash": r[7]}
+            {
+                "id": r[0],
+                "ts": r[1],
+                "module": r[2],
+                "target": r[3],
+                "severity": r[4],
+                "title": r[5],
+                "evidence": json.loads(r[6]),
+                "hash": r[7],
+            }
             for r in rows
         ]
 
@@ -143,15 +160,30 @@ class EvidenceStore:
             " FROM findings ORDER BY ts",
         ).fetchall()
         return [
-            {"id": r[0], "ts": r[1], "module": r[2], "target": r[3], "severity": r[4],
-             "title": r[5], "evidence": json.loads(r[6]), "hash": r[7]}
+            {
+                "id": r[0],
+                "ts": r[1],
+                "module": r[2],
+                "target": r[3],
+                "severity": r[4],
+                "title": r[5],
+                "evidence": json.loads(r[6]),
+                "hash": r[7],
+            }
             for r in rows
         ]
 
     # ---------- triage ----------
 
-    def record_triage(self, finding_id: int, target: str, rank: int,
-                      priority: str, rationale: str, evidence_hash: str) -> int | None:
+    def record_triage(
+        self,
+        finding_id: int,
+        target: str,
+        rank: int,
+        priority: str,
+        rationale: str,
+        evidence_hash: str,
+    ) -> int | None:
         if not self.enabled:
             return None
         assert self._conn is not None
@@ -174,8 +206,16 @@ class EvidenceStore:
             (target,),
         ).fetchall()
         return [
-            {"id": r[0], "ts": r[1], "finding_id": r[2], "target": r[3], "rank": r[4],
-             "priority": r[5], "rationale": r[6], "evidence_hash": r[7]}
+            {
+                "id": r[0],
+                "ts": r[1],
+                "finding_id": r[2],
+                "target": r[3],
+                "rank": r[4],
+                "priority": r[5],
+                "rationale": r[6],
+                "evidence_hash": r[7],
+            }
             for r in rows
         ]
 

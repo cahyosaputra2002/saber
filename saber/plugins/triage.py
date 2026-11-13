@@ -77,42 +77,70 @@ ANNOTATED_PRIORITIES = frozenset({"critical", "high"})
 # The CISA KEV cache (KEV_URL below) extends the ids at runtime — never the
 # tokens, because feed product strings are too loose to match banners safely.
 KNOWN_EXPLOITED: tuple[tuple[str, str], ...] = (
-    ("CVE-2014-0160", "openssl"),        # Heartbleed
-    ("CVE-2014-6271", "bash"),           # Shellshock
-    ("CVE-2017-0144", "microsoft-ds"),   # EternalBlue (SMB)
-    ("CVE-2017-5638", "struts"),         # Apache Struts 2 RCE
+    ("CVE-2014-0160", "openssl"),  # Heartbleed
+    ("CVE-2014-6271", "bash"),  # Shellshock
+    ("CVE-2017-0144", "microsoft-ds"),  # EternalBlue (SMB)
+    ("CVE-2017-5638", "struts"),  # Apache Struts 2 RCE
     ("CVE-2019-0708", "ms-wbt-server"),  # BlueKeep (RDP)
-    ("CVE-2020-5902", "big-ip"),         # F5 BIG-IP
-    ("CVE-2021-26855", "exchange"),      # ProxyLogon (Microsoft Exchange)
-    ("CVE-2021-44228", "log4j"),         # Log4Shell
-    ("CVE-2022-22965", "spring"),        # Spring4Shell
-    ("CVE-2022-26134", "confluence"),    # Atlassian Confluence OGNL RCE
-    ("CVE-2023-34362", "moveit"),        # MOVEit Transfer SQLi
-    ("CVE-2023-4966", "netscaler"),      # Citrix Bleed (NetScaler ADC)
-    ("CVE-2024-3400", "pan-os"),         # Palo Alto GlobalProtect
+    ("CVE-2020-5902", "big-ip"),  # F5 BIG-IP
+    ("CVE-2021-26855", "exchange"),  # ProxyLogon (Microsoft Exchange)
+    ("CVE-2021-44228", "log4j"),  # Log4Shell
+    ("CVE-2022-22965", "spring"),  # Spring4Shell
+    ("CVE-2022-26134", "confluence"),  # Atlassian Confluence OGNL RCE
+    ("CVE-2023-34362", "moveit"),  # MOVEit Transfer SQLi
+    ("CVE-2023-4966", "netscaler"),  # Citrix Bleed (NetScaler ADC)
+    ("CVE-2024-3400", "pan-os"),  # Palo Alto GlobalProtect
 )
 
 # --- CISA KEV catalog (opt-in refresh; scoring stays offline) ---------------
 # The official CISA Known Exploited Vulnerabilities feed. Refreshing it is a
 # separate, explicit, opt-in step (config kev_refresh_enabled, default off);
 # the cached cveIDs extend the known-exploited ids like any other CVE id.
-KEV_URL = ("https://www.cisa.gov/sites/default/files/feeds/"
-           "known_exploited_vulnerabilities.json")
-DEFAULT_KEV_CACHE_PATH = "data/kev_cves.json"   # relative to the engagement cwd
+KEV_URL = (
+    "https://www.cisa.gov/sites/default/files/feeds/"
+    "known_exploited_vulnerabilities.json"
+)
+DEFAULT_KEV_CACHE_PATH = "data/kev_cves.json"  # relative to the engagement cwd
 
 # Ports whose services are directly reachable from the internet. Any open port
 # counts as exposure; these make the reason explicit.
-INTERNET_FACING_PORTS = frozenset({
-    21, 22, 23, 25, 53, 80, 110, 143, 443, 445, 161, 3389, 5432, 5900,
-    6379, 8080, 8081, 8443, 8888, 9000, 9200, 1433, 27017, 3000, 5000, 8000,
-})
+INTERNET_FACING_PORTS = frozenset(
+    {
+        21,
+        22,
+        23,
+        25,
+        53,
+        80,
+        110,
+        143,
+        443,
+        445,
+        161,
+        3389,
+        5432,
+        5900,
+        6379,
+        8080,
+        8081,
+        8443,
+        8888,
+        9000,
+        9200,
+        1433,
+        27017,
+        3000,
+        5000,
+        8000,
+    }
+)
 
 # How much each signal contributes to the 0..1 exploitability score.
-WEIGHT_PROOF = 0.40       # the weakness was observed firing, not just inferred
-WEIGHT_POC = 0.20         # a PoC / exploit artifact is present in the results
-WEIGHT_KNOWN = 0.30       # known-exploited CVE id or service+version match
-WEIGHT_EXPOSED = 0.20     # the vulnerable service is reachable on an open port
-UNPROVEN_CAP = 0.60       # without proof a finding stays "plausible", not "proven"
+WEIGHT_PROOF = 0.40  # the weakness was observed firing, not just inferred
+WEIGHT_POC = 0.20  # a PoC / exploit artifact is present in the results
+WEIGHT_KNOWN = 0.30  # known-exploited CVE id or service+version match
+WEIGHT_EXPOSED = 0.20  # the vulnerable service is reachable on an open port
+UNPROVEN_CAP = 0.60  # without proof a finding stays "plausible", not "proven"
 
 MAX_RATIONALE = 700
 
@@ -144,7 +172,7 @@ class Exploitability:
     number someone has to trust.
     """
 
-    score: float = 0.0                      # 0.0 = no signal .. 1.0 = proven
+    score: float = 0.0  # 0.0 = no signal .. 1.0 = proven
     reasons: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -166,6 +194,7 @@ class TriageRow:
 
 
 # --- CISA KEV cache ----------------------------------------------------------
+
 
 def _warn(msg: str) -> None:
     """A cache problem is audible but never fatal: triage degrades to the seed
@@ -200,8 +229,11 @@ def load_kev_cves(path: str | Path | None) -> tuple[str, ...]:
         entries = raw
     else:
         vulns = data.get("vulnerabilities") if isinstance(data, dict) else None
-        entries = ([v.get("cveID") for v in vulns if isinstance(v, dict)]
-                   if isinstance(vulns, list) else [])
+        entries = (
+            [v.get("cveID") for v in vulns if isinstance(v, dict)]
+            if isinstance(vulns, list)
+            else []
+        )
 
     ids = set()
     for entry in entries:
@@ -226,9 +258,11 @@ def _atomic_write(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def refresh_kev_cache(http: HttpProvider | None = None,
-                      url: str = KEV_URL,
-                      path: str | Path = DEFAULT_KEV_CACHE_PATH) -> int:
+def refresh_kev_cache(
+    http: HttpProvider | None = None,
+    url: str = KEV_URL,
+    path: str | Path = DEFAULT_KEV_CACHE_PATH,
+) -> int:
     """Fetch the CISA KEV feed and cache its CVE ids locally.
 
     This is the only network touch in triage, and it is opt-in. Returns the
@@ -239,7 +273,7 @@ def refresh_kev_cache(http: HttpProvider | None = None,
     provider = http if http is not None else RealHttp()
     try:
         resp = provider.get(url, timeout=DEFAULT_TIMEOUT)
-    except Exception as exc:                     # a broken provider must not kill triage
+    except Exception as exc:  # a broken provider must not kill triage
         _warn(f"KEV refresh failed ({exc})")
         return 0
     if not resp.ok:
@@ -254,8 +288,10 @@ def refresh_kev_cache(http: HttpProvider | None = None,
     vulns = data.get("vulnerabilities") if isinstance(data, dict) else None
     count = data.get("count") if isinstance(data, dict) else None
     if not isinstance(vulns, list) or not isinstance(count, int):
-        _warn(f"KEV feed at {url} does not match the schema "
-              "(expected 'count' and 'vulnerabilities')")
+        _warn(
+            f"KEV feed at {url} does not match the schema "
+            "(expected 'count' and 'vulnerabilities')"
+        )
         return 0
     if count != len(vulns):
         # Not fatal: we cache what the feed actually listed and stay conservative.
@@ -276,25 +312,31 @@ def refresh_kev_cache(http: HttpProvider | None = None,
         return 0
 
     try:
-        _atomic_write(Path(path), json.dumps({"url": url, "count": len(cves),
-                                              "cves": cves}, indent=1))
+        _atomic_write(
+            Path(path),
+            json.dumps({"url": url, "count": len(cves), "cves": cves}, indent=1),
+        )
     except OSError as exc:
         _warn(f"KEV cache could not be written to {path} ({exc})")
         return 0
     return len(cves)
 
+
 # --- exploitability signals --------------------------------------------------
+
 
 def _evidence_text(finding: dict[str, Any]) -> str:
     """Lowercase text of everything a CVE id could appear in (title, module,
     evidence blob). Product tokens are NOT matched here — see _service_strings."""
     ev = finding.get("evidence") or {}
     blob = json.dumps(ev, sort_keys=True, default=str).lower()
-    return " ".join([
-        str(finding.get("title", "")).lower(),
-        str(finding.get("module", "")).lower(),
-        re.sub(r"[^a-z0-9]+", " ", blob),
-    ])
+    return " ".join(
+        [
+            str(finding.get("title", "")).lower(),
+            str(finding.get("module", "")).lower(),
+            re.sub(r"[^a-z0-9]+", " ", blob),
+        ]
+    )
 
 
 def _service_strings(findings: list[dict[str, Any]]) -> list[str]:
@@ -310,9 +352,12 @@ def _service_strings(findings: list[dict[str, Any]]) -> list[str]:
         if isinstance(ports, list):
             for p in ports:
                 if isinstance(p, dict):
-                    out.append(" ".join(
-                        str(p.get(k, "")) for k in ("service", "product", "version", "extra")
-                    ))
+                    out.append(
+                        " ".join(
+                            str(p.get(k, ""))
+                            for k in ("service", "product", "version", "extra")
+                        )
+                    )
                 else:
                     out.append(str(p))
         services = ev.get("services")
@@ -409,7 +454,10 @@ def _proof_signal(finding: dict[str, Any]) -> tuple[bool, str]:
     if module == "mimikatz":
         return True, "credentials were extracted from the target"
     if ev.get("curl") or ev.get("curl-command"):
-        return True, "the scanner matched this against a live response and recorded a reproduction curl command"
+        return (
+            True,
+            "the scanner matched this against a live response and recorded a reproduction curl command",
+        )
     for key in ("confirmed", "verified", "exploited", "proof"):
         if ev.get(key) is True:
             return True, f"the finding's evidence explicitly marks it as {key}"
@@ -427,9 +475,12 @@ def _poc_signal(finding: dict[str, Any], findings: list[dict[str, Any]]) -> bool
     return any(str(f.get("module", "")) == "exploit" for f in findings)
 
 
-def _known_exploited_hit(finding: dict[str, Any], findings: list[dict[str, Any]],
-                         known_cves: tuple[str, ...] = (),
-                         kev_cves: tuple[str, ...] = ()) -> str | None:
+def _known_exploited_hit(
+    finding: dict[str, Any],
+    findings: list[dict[str, Any]],
+    known_cves: tuple[str, ...] = (),
+    kev_cves: tuple[str, ...] = (),
+) -> str | None:
     """A CVE id on the known-exploited list, or an observed service+version that
     matches one. Three sources merge into one id list, in a deterministic
     (sorted) order: the curated seed, the CISA KEV cache, and per-engagement
@@ -439,7 +490,7 @@ def _known_exploited_hit(finding: dict[str, Any], findings: list[dict[str, Any]]
     cve_ids = {cve.lower() for cve in known_cves}
     cve_ids.update(cve.lower() for cve in kev_cves)
     cve_ids.update(cve.lower() for cve, _ in KNOWN_EXPLOITED)
-    for cve in sorted(cve_ids):                       # deterministic order
+    for cve in sorted(cve_ids):  # deterministic order
         if cve in text:
             return f"{cve.upper()} is on the known-exploited list"
     services = _service_strings(findings)
@@ -449,7 +500,9 @@ def _known_exploited_hit(finding: dict[str, Any], findings: list[dict[str, Any]]
     return None
 
 
-def _exposure_reason(finding: dict[str, Any], findings: list[dict[str, Any]]) -> str | None:
+def _exposure_reason(
+    finding: dict[str, Any], findings: list[dict[str, Any]]
+) -> str | None:
     """Is the vulnerable service reachable? A web finding that recorded a URL is
     reachable by construction; otherwise we lean on observed open ports and
     whether the host is on a public address."""
@@ -471,10 +524,12 @@ def _exposure_reason(finding: dict[str, Any], findings: list[dict[str, Any]]) ->
     return None
 
 
-def score_exploitability(finding: dict[str, Any],
-                         findings: list[dict[str, Any]],
-                         known_cves: tuple[str, ...] = (),
-                         kev_cves: tuple[str, ...] = ()) -> Exploitability:
+def score_exploitability(
+    finding: dict[str, Any],
+    findings: list[dict[str, Any]],
+    known_cves: tuple[str, ...] = (),
+    kev_cves: tuple[str, ...] = (),
+) -> Exploitability:
     """Score one finding 0..1 from the evidence of the whole target run.
 
     `findings` is every finding recorded for the target: exposure and PoC
@@ -508,12 +563,15 @@ def score_exploitability(finding: dict[str, Any],
         # hypothesis. It can still rank above severity alone, but never above a
         # proven one.
         score = min(score, UNPROVEN_CAP)
-        reasons.append("no working PoC was observed — exploitability is inferred, not proven")
+        reasons.append(
+            "no working PoC was observed — exploitability is inferred, not proven"
+        )
 
     return Exploitability(score=max(0.0, min(1.0, score)), reasons=reasons)
 
 
 # --- attack path -------------------------------------------------------------
+
 
 def _entry_step(finding: dict[str, Any], findings: list[dict[str, Any]]) -> str | None:
     """How the attacker gets there — only from recorded facts."""
@@ -539,8 +597,10 @@ def _gain_step(finding: dict[str, Any]) -> str:
     module = str(finding.get("module", ""))
     if module == "sqlmap" and ev.get("param"):
         backend = f" against the {ev['dbms']} backend" if ev.get("dbms") else ""
-        return (f"exploits SQL injection in parameter '{ev['param']}'{backend}"
-                f" — gains data access")
+        return (
+            f"exploits SQL injection in parameter '{ev['param']}'{backend}"
+            f" — gains data access"
+        )
     if module == "exploit":
         return "runs the exploit and gains an interactive session on the target"
     if module == "mimikatz":
@@ -557,25 +617,35 @@ def _pivot_step(finding: dict[str, Any], findings: list[dict[str, Any]]) -> str 
     """The next objective — always another recorded finding, never an assumption
     about what might be behind it."""
     others = [
-        f for f in findings
+        f
+        for f in findings
         if f.get("id") != finding.get("id")
         and SEVERITY_ORDER.get(str(f.get("severity")), 4) <= 1
     ]
     if not others:
         return None
-    nxt = min(others, key=lambda f: (SEVERITY_ORDER.get(str(f.get("severity")), 4),
-                                     str(f.get("title", ""))))
+    nxt = min(
+        others,
+        key=lambda f: (
+            SEVERITY_ORDER.get(str(f.get("severity")), 4),
+            str(f.get("title", "")),
+        ),
+    )
     return f"reaches '{nxt.get('title')}' ({nxt.get('severity')}) as the next objective"
 
 
 def attack_path(finding: dict[str, Any], findings: list[dict[str, Any]]) -> str | None:
     """A short "attacker does X -> gets Y -> reaches Z" chain, or None when
     there is not enough recorded context for even two honest steps."""
-    steps = [s for s in (
-        _entry_step(finding, findings),
-        _gain_step(finding),
-        _pivot_step(finding, findings),
-    ) if s]
+    steps = [
+        s
+        for s in (
+            _entry_step(finding, findings),
+            _gain_step(finding),
+            _pivot_step(finding, findings),
+        )
+        if s
+    ]
     if len(steps) < 2:
         return None
     return "ATTACK PATH: " + " -> ".join(steps)
@@ -585,16 +655,21 @@ class TriagePlugin(SaberPlugin):
     name = "triage"
     risk_level = "passive"
 
-    def __init__(self, client: LlmProvider | None = None,
-                 known_cves: list[str] | None = None,
-                 http: HttpProvider | None = None) -> None:
+    def __init__(
+        self,
+        client: LlmProvider | None = None,
+        known_cves: list[str] | None = None,
+        http: HttpProvider | None = None,
+    ) -> None:
         """`client` is normally built from config on first use; inject one for
         hermetic tests. `known_cves` extends KNOWN_EXPLOITED for this
         engagement (e.g. the CVEs your customer is being blackmailed over).
         `http` is only used by the opt-in KEV refresh, and injectable for the
         same reason."""
         self._client = client
-        self.known_cves = tuple(c.strip().lower() for c in (known_cves or []) if c.strip())
+        self.known_cves = tuple(
+            c.strip().lower() for c in (known_cves or []) if c.strip()
+        )
         self._http: HttpProvider = http if http is not None else RealHttp()
 
     # ---------- CISA KEV cache ----------
@@ -610,23 +685,44 @@ class TriagePlugin(SaberPlugin):
 
         if enabled and not path.is_file():
             if ctx.dry_run:
-                ctx.evidence.audit(actor=self.name, action="kev.refresh", target="*",
-                                   detail={"url": url, "path": str(path), "count": 0,
-                                           "skipped": "dry-run"})
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="kev.refresh",
+                    target="*",
+                    detail={
+                        "url": url,
+                        "path": str(path),
+                        "count": 0,
+                        "skipped": "dry-run",
+                    },
+                )
             else:
                 count = refresh_kev_cache(self._http, url, path)
-                ctx.evidence.audit(actor=self.name, action="kev.refresh", target="*",
-                                   detail={"url": url, "path": str(path), "count": count})
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="kev.refresh",
+                    target="*",
+                    detail={"url": url, "path": str(path), "count": count},
+                )
 
         cves = load_kev_cves(path)
         if cves:
-            ctx.evidence.audit(actor=self.name, action="kev.loaded", target="*",
-                               detail={"count": len(cves), "path": str(path)})
+            ctx.evidence.audit(
+                actor=self.name,
+                action="kev.loaded",
+                target="*",
+                detail={"count": len(cves), "path": str(path)},
+            )
         else:
-            ctx.evidence.audit(actor=self.name, action="kev.skipped", target="*",
-                               detail={"path": str(path),
-                                       "reason": "cache missing or unreadable; "
-                                                 "seed list only"})
+            ctx.evidence.audit(
+                actor=self.name,
+                action="kev.skipped",
+                target="*",
+                detail={
+                    "path": str(path),
+                    "reason": "cache missing or unreadable; seed list only",
+                },
+            )
         return cves
 
     # ---------- client wiring ----------
@@ -644,8 +740,9 @@ class TriagePlugin(SaberPlugin):
 
     # ---------- exploitability scoring ----------
 
-    def _score_all(self, findings: list[dict[str, Any]],
-                   kev_cves: tuple[str, ...] = ()) -> dict[int, Exploitability]:
+    def _score_all(
+        self, findings: list[dict[str, Any]], kev_cves: tuple[str, ...] = ()
+    ) -> dict[int, Exploitability]:
         """Score every finding once: the model path needs the signals in its
         prompt, the fallback path needs them for ordering."""
         return {
@@ -656,8 +753,9 @@ class TriagePlugin(SaberPlugin):
     # ---------- prompt building ----------
 
     @staticmethod
-    def _summarize(finding: dict[str, Any],
-                   scored: dict[int, Exploitability] | None = None) -> dict[str, Any]:
+    def _summarize(
+        finding: dict[str, Any], scored: dict[int, Exploitability] | None = None
+    ) -> dict[str, Any]:
         """What the model sees. Raw evidence blobs are trimmed — the model needs
         the nature of the finding, not the full response body. The deterministic
         exploitability score is included so the model reasons from the same
@@ -675,8 +773,11 @@ class TriagePlugin(SaberPlugin):
             "exploitability": expl.to_dict() if expl is not None else None,
         }
 
-    def _build_prompt(self, findings: list[dict[str, Any]],
-                      scored: dict[int, Exploitability] | None = None) -> str:
+    def _build_prompt(
+        self,
+        findings: list[dict[str, Any]],
+        scored: dict[int, Exploitability] | None = None,
+    ) -> str:
         return "Findings to triage:\n" + json.dumps(
             [self._summarize(f, scored) for f in findings], indent=1
         )
@@ -684,7 +785,9 @@ class TriagePlugin(SaberPlugin):
     # ---------- response parsing ----------
 
     @staticmethod
-    def _parse_response(raw: str, findings: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    def _parse_response(
+        raw: str, findings: list[dict[str, Any]]
+    ) -> list[dict[str, Any]] | None:
         """Return ranked rows aligned to findings, or None if untrustworthy.
 
         Requirements: valid JSON object, "ranked" array, and every submitted id
@@ -718,11 +821,13 @@ class TriagePlugin(SaberPlugin):
             priority = item.get("priority", by_id[fid]["severity"])
             if priority not in SEVERITY_ORDER:
                 priority = by_id[fid]["severity"]
-            rows.append({
-                "finding_id": fid,
-                "priority": priority,
-                "rationale": str(item.get("rationale", ""))[:400],
-            })
+            rows.append(
+                {
+                    "finding_id": fid,
+                    "priority": priority,
+                    "rationale": str(item.get("rationale", ""))[:400],
+                }
+            )
         if len(rows) != len(findings):
             return None
         return rows
@@ -735,11 +840,14 @@ class TriagePlugin(SaberPlugin):
         if not expl.reasons:
             return base
         reasons = "; ".join(expl.reasons[:3])
-        return f"{base}: exploitability {expl.score:.2f} ({severity}) — {reasons}"[:MAX_RATIONALE]
+        return f"{base}: exploitability {expl.score:.2f} ({severity}) — {reasons}"[
+            :MAX_RATIONALE
+        ]
 
     @staticmethod
-    def _fallback(findings: list[dict[str, Any]],
-                  scored: dict[int, Exploitability]) -> list[dict[str, Any]]:
+    def _fallback(
+        findings: list[dict[str, Any]], scored: dict[int, Exploitability]
+    ) -> list[dict[str, Any]]:
         """Exploitability-first ordering, used when the model is down or
         untrustworthy so an engagement never loses its prioritized output.
         Ties fall back to severity, then title — the result is deterministic."""
@@ -752,23 +860,32 @@ class TriagePlugin(SaberPlugin):
             ),
         )
         return [
-            {"finding_id": f["id"], "priority": f["severity"],
-             "rationale": TriagePlugin._fallback_rationale(f["severity"], scored[f["id"]])}
+            {
+                "finding_id": f["id"],
+                "priority": f["severity"],
+                "rationale": TriagePlugin._fallback_rationale(
+                    f["severity"], scored[f["id"]]
+                ),
+            }
             for f in ordered
         ]
 
     # ---------- narrative ----------
 
     @staticmethod
-    def _annotate(row: dict[str, Any], finding: dict[str, Any],
-                  findings: list[dict[str, Any]],
-                  expl: Exploitability) -> dict[str, Any]:
+    def _annotate(
+        row: dict[str, Any],
+        finding: dict[str, Any],
+        findings: list[dict[str, Any]],
+        expl: Exploitability,
+    ) -> dict[str, Any]:
         """Attach the exploitability score and, for high-priority findings, the
         attack path. A model that already wrote a chain is left alone."""
         out = dict(row)
         out["rationale"] = str(row.get("rationale", ""))
-        if (row["priority"] in ANNOTATED_PRIORITIES or expl.score >= UNPROVEN_CAP) \
-                and "ATTACK PATH" not in out["rationale"].upper():
+        if (
+            row["priority"] in ANNOTATED_PRIORITIES or expl.score >= UNPROVEN_CAP
+        ) and "ATTACK PATH" not in out["rationale"].upper():
             path = attack_path(finding, findings)
             if path:
                 out["rationale"] = f"{out['rationale']} | {path}"
@@ -779,14 +896,21 @@ class TriagePlugin(SaberPlugin):
     # ---------- persistence ----------
 
     @staticmethod
-    def _persist(store: EvidenceStore, target: str,
-                 rows: list[dict[str, Any]], findings: list[dict[str, Any]]) -> None:
+    def _persist(
+        store: EvidenceStore,
+        target: str,
+        rows: list[dict[str, Any]],
+        findings: list[dict[str, Any]],
+    ) -> None:
         by_id = {f["id"]: f for f in findings}
         for i, row in enumerate(rows, start=1):
             f = by_id[row["finding_id"]]
             store.record_triage(
-                finding_id=row["finding_id"], target=target, rank=i,
-                priority=row["priority"], rationale=row["rationale"],
+                finding_id=row["finding_id"],
+                target=target,
+                rank=i,
+                priority=row["priority"],
+                rationale=row["rationale"],
                 evidence_hash=f.get("hash", ""),
             )
 
@@ -801,52 +925,89 @@ class TriagePlugin(SaberPlugin):
         for target in targets:
             findings = ctx.evidence.findings_for(target)
             if not findings:
-                results.append({"target": target, "ranked": [], "note": "no findings recorded"})
+                results.append(
+                    {"target": target, "ranked": [], "note": "no findings recorded"}
+                )
                 continue
 
-            ctx.evidence.audit(actor="triage", action="triage.start", target=target,
-                               detail={"findings": len(findings),
-                                       "llm_endpoint": ctx.config.llm_base_url})
+            ctx.evidence.audit(
+                actor="triage",
+                action="triage.start",
+                target=target,
+                detail={
+                    "findings": len(findings),
+                    "llm_endpoint": ctx.config.llm_base_url,
+                },
+            )
 
             # Scoring is offline and deterministic, so it happens in every mode
             # — including dry_run, where the model is never prompted.
             scored = self._score_all(findings, kev_cves)
-            ctx.evidence.audit(actor="triage", action="triage.scored", target=target,
-                               detail={str(fid): round(e.score, 2) for fid, e in scored.items()})
+            ctx.evidence.audit(
+                actor="triage",
+                action="triage.scored",
+                target=target,
+                detail={str(fid): round(e.score, 2) for fid, e in scored.items()},
+            )
 
             rows: list[dict[str, Any]]
             if ctx.dry_run:
-                ctx.evidence.audit(actor="triage", action="triage.dry_run", target=target,
-                                   detail={"would_prompt": self._build_prompt(findings, scored)[:500]})
+                ctx.evidence.audit(
+                    actor="triage",
+                    action="triage.dry_run",
+                    target=target,
+                    detail={"would_prompt": self._build_prompt(findings, scored)[:500]},
+                )
                 rows = self._fallback(findings, scored)
                 source = "dry-run (deterministic fallback)"
             else:
                 try:
                     client = self._ensure_client(ctx.config)
-                    raw = client.complete(self._build_prompt(findings, scored), system=SYSTEM_PROMPT)
+                    raw = client.complete(
+                        self._build_prompt(findings, scored), system=SYSTEM_PROMPT
+                    )
                     parsed = self._parse_response(raw, findings)
                 except LlmError as exc:
                     parsed = None
-                    ctx.evidence.audit(actor="triage", action="triage.llm_failed",
-                                       target=target, detail={"error": str(exc)})
+                    ctx.evidence.audit(
+                        actor="triage",
+                        action="triage.llm_failed",
+                        target=target,
+                        detail={"error": str(exc)},
+                    )
                 if parsed is None:
                     rows = self._fallback(findings, scored)
                     source = "fallback (model unavailable or untrustworthy)"
-                    ctx.evidence.audit(actor="triage", action="triage.fallback",
-                                       target=target, detail={"source": source})
+                    ctx.evidence.audit(
+                        actor="triage",
+                        action="triage.fallback",
+                        target=target,
+                        detail={"source": source},
+                    )
                 else:
                     rows = parsed
                     source = f"model:{ctx.config.llm_model}"
 
             by_id = {f["id"]: f for f in findings}
             ranked = [
-                dict(self._annotate(row, by_id[row["finding_id"]], findings,
-                                    scored[row["finding_id"]]), rank=i)
+                dict(
+                    self._annotate(
+                        row,
+                        by_id[row["finding_id"]],
+                        findings,
+                        scored[row["finding_id"]],
+                    ),
+                    rank=i,
+                )
                 for i, row in enumerate(rows, start=1)
             ]
             self._persist(ctx.evidence, target, ranked, findings)
-            ctx.evidence.audit(actor="triage", action="triage.done", target=target,
-                               detail={"source": source, "ranked": len(ranked)})
+            ctx.evidence.audit(
+                actor="triage",
+                action="triage.done",
+                target=target,
+                detail={"source": source, "ranked": len(ranked)},
+            )
             results.append({"target": target, "ranked": ranked, "source": source})
         return {"module": self.name, "results": results}
 
