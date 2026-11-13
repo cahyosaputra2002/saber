@@ -534,6 +534,14 @@ _REASON_CORS_DECORATIVE = (
     " header, so no credentialed cross-origin read exists"
     " (Doktrin 3-Gate G1; Pelajaran #171)"
 )
+CLASS_CHAIN_UNREPRODUCED = "chain.composed-unreproduced"
+_REASON_CHAIN_UNREPRODUCED = (
+    "a chain composed of recorded primitives (framing/route/sink) that has"
+    " not been reproduced end-to-end. The doktrin is explicit: an unproven"
+    " chain is research material, never a reportable finding, and the proof"
+    " is an objective reproduction (CDP), not inference"
+    " (Doktrin 3-Gate G2; deepdiver Fase 2c/2d)"
+)
 
 
 def policy_class(
@@ -564,6 +572,16 @@ def policy_class(
                     CLASS_FRAMING_WITHOUT_ACTION,
                     _REASON_FRAMING_WITHOUT_ACTION,
                 )
+
+    if module == "deepdiver":
+        family = str(ev.get("family", ""))
+        if family.startswith("chain.") and ev.get("reproduced") is not True:
+            # Composed chains are candidates by construction; the reproducer
+            # (Fase 2d) flips `reproduced` when the flow is demonstrated.
+            return (
+                CLASS_CHAIN_UNREPRODUCED,
+                _REASON_CHAIN_UNREPRODUCED,
+            )
 
     if module == "sessionrpc":
         cls = ev.get("classification") or {}

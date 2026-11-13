@@ -341,6 +341,99 @@ def extract_trust_map(bundle: Bundle, page_host: str) -> TrustMap:
     return tm
 
 
+# ---------- chain composition (Fase 2c; zero requests) ----------
+
+_CLICKJACKING_PII = "chain.clickjacking-pii"
+_MESSAGE_FORGE = "chain.message-forge"
+
+
+def compose_chains(
+    trust_map: TrustMap, framing_findings: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Combine trust-map primitives with the target's framing findings into
+    chain CANDIDATES -- never findings.
+
+    The composer follows the doktrin: it names combinations of recorded
+    primitives, it does not judge them. A chain stays `reproduced: False`
+    (unproven) until the CDP reproducer (Fase 2d) demonstrates the flow
+    end-to-end; an unreproduced chain is research material, and triage's
+    policy-class gate downgrades it to a candidate automatically. Without
+    a framing primitive there is no clickjacking chain: the gate-1 class
+    register says vendor-closed (framing.absent-without-action) already."""
+    framing = ""
+    for f in framing_findings:
+        ev = f.get("evidence") or {}
+        if isinstance(ev, dict) and ev.get("family") in (
+            "framing.absent",
+            "framing.degraded",
+        ):
+            framing = ev["family"]  # absent wins if both were recorded
+            if framing == "framing.absent":
+                break
+    chains: list[dict[str, Any]] = []
+
+    public = [r for r, gate in trust_map.route_gates.items() if gate.get("public")]
+    pii_posts = [
+        s
+        for s in trust_map.sinks
+        if s["kind"] == "sink.post_external" and s.get("detail", {}).get("pii_markers")
+    ]
+    hidden = [s for s in trust_map.sinks if s["kind"] == "sink.iframe_hidden"]
+    open_listeners = [
+        s for s in trust_map.sinks if s["kind"] == "sink.postmessage_listener"
+    ]
+
+    if framing and public and (pii_posts or hidden):
+        primitives = [framing] + [f"route.public:{r}" for r in public]
+        primitives += sorted({s["kind"] for s in pii_posts + hidden})
+        chains.append(
+            {
+                "family": _CLICKJACKING_PII,
+                "title": (
+                    "framing absent on a public route with a hidden/PII sink:"
+                    " a decoy click submits the victim's data to a third party"
+                    " (clickjacking chain candidate)"
+                ),
+                "primitives": primitives,
+                "routes": list(public),
+                "sinks": [
+                    {
+                        "kind": s["kind"],
+                        "snippet": s["snippet"],
+                        "bundle": s["bundle"],
+                        "line": s["line"],
+                    }
+                    for s in pii_posts + hidden
+                ],
+                "framing": framing,
+                "reproduced": False,
+            }
+        )
+    if open_listeners:
+        chains.append(
+            {
+                "family": _MESSAGE_FORGE,
+                "title": (
+                    "open postMessage sink: a message listener with no origin"
+                    " check accepts forged messages from any origin"
+                ),
+                "primitives": ["sink.postmessage_listener"],
+                "routes": [],
+                "sinks": [
+                    {
+                        "kind": s["kind"],
+                        "snippet": s["snippet"],
+                        "bundle": s["bundle"],
+                        "line": s["line"],
+                    }
+                    for s in open_listeners
+                ],
+                "reproduced": False,
+            }
+        )
+    return chains
+
+
 class _ScriptCollector(HTMLParser):
     """Collect `<script src=...>` references; inline scripts are ignored."""
 
@@ -553,6 +646,20 @@ class DeepdiverPlugin(SaberPlugin):
                     {"family": "trustmap.sink", **sink},
                 )
             )
+        # Fase 2c: chain composition over the trust map + the target's
+        # framing findings (frameaudit, if it ran first). Zero requests;
+        # chains are candidates until the reproducer (2d) proves them.
+        framing_findings = [
+            f
+            for f in ctx.evidence.findings_for(target)
+            if isinstance(f.get("evidence"), dict)
+            and f["evidence"].get("family") in ("framing.absent", "framing.degraded")
+        ]
+        chains = compose_chains(trust_map, framing_findings)
+        for chain in chains:
+            findings.append(
+                self._record(ctx, target, "info", chain["title"], dict(chain))
+            )
         requests = 1 + len(bundles)
         ctx.evidence.audit(
             actor=self.name,
@@ -566,6 +673,8 @@ class DeepdiverPlugin(SaberPlugin):
                 "routes": len(trust_map.routes),
                 "sinks": len(trust_map.sinks),
                 "transitions": len(trust_map.state_machines),
+                "chains": len(chains),
+                "framing_findings": len(framing_findings),
                 "requests": requests,
                 "note": "extraction adds no requests beyond collection",
             },
@@ -586,6 +695,7 @@ class DeepdiverPlugin(SaberPlugin):
             "bundle_errors": bundle_errors,
             "findings": findings,
             "trust_map": trust_map.to_dict(),
+            "chains": chains,
             "requests": requests,
         }
 

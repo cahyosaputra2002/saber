@@ -19,13 +19,14 @@ from typing import Any
 
 import pytest
 
-from saber.core import EvidenceStore, ModuleContext, Scope, ScopeGate
+from saber.core import EvidenceStore, Finding, ModuleContext, Scope, ScopeGate
 from saber.core.config import GuardrailConfig
 from saber.core.http import HttpResponse
 from saber.plugins.deepdiver import (
     Bundle,
     DeepdiverPlugin,
     TrustMap,
+    compose_chains,
     extract_trust_map,
 )
 
@@ -665,3 +666,138 @@ def test_run_embeds_trust_map_and_records_sink_findings(ctx: ModuleContext) -> N
     assert all(r["module"] == "deepdiver" for r in sink_rows)
     # provenance: every sink points back at the bundle digest
     assert all("bundle" in r["evidence"] for r in sink_rows)
+
+
+# ------------------------------------------------- chain composition (2c)
+#
+# The composer names combinations of recorded primitives; the doktrin is
+# explicit that it never judges them -- a chain stays `reproduced: False`
+# until the CDP reproducer proves the flow (Fase 2d).
+
+
+def _framing_finding(family: str = "framing.absent") -> dict[str, Any]:
+    return {
+        "id": 7,
+        "module": "frameaudit",
+        "target": PAGE,
+        "severity": "medium",
+        "title": "framing protection absent",
+        "evidence": {
+            "family": family,
+            "xfo": "absent",
+            "frame_ancestors": "absent",
+        },
+    }
+
+
+def test_compose_clickjacking_pii_chain_from_wing_map() -> None:
+    """Framing primitive + public route + hidden/PII sink = the chain class
+    that reversed issue 585135317, composed here from evidence alone."""
+    tm = _extract(WING_BUNDLE, page_host="delivery.wing.com")
+    chains = compose_chains(tm, [_framing_finding()])
+
+    chain = next((c for c in chains if c["family"] == "chain.clickjacking-pii"), None)
+    assert chain is not None
+    assert chain["reproduced"] is False
+    assert chain["framing"] == "framing.absent"
+    assert "/check" in chain["routes"]
+    assert "route.public:/check" in chain["primitives"]
+    assert "framing.absent" in chain["primitives"]
+    assert "sink.post_external" in chain["primitives"]
+    assert "sink.iframe_hidden" in chain["primitives"]
+
+
+def test_compose_needs_framing_primitive_for_clickjacking_chain() -> None:
+    """Without the framing finding there is no clickjacking chain, however
+    many sinks exist -- gate 1's vendor-closed class applies first."""
+    tm = _extract(WING_BUNDLE, page_host="delivery.wing.com")
+    chains = compose_chains(tm, [])
+
+    assert "chain.clickjacking-pii" not in {c["family"] for c in chains}
+
+
+def test_compose_degraded_framing_joins_the_class() -> None:
+    """ALLOW-FROM is dead in every modern browser: degraded framing is the
+    same chain primitive as absent."""
+    tm = _extract(WING_BUNDLE, page_host="delivery.wing.com")
+    chains = compose_chains(tm, [_framing_finding(family="framing.degraded")])
+
+    chain = next((c for c in chains if c["family"] == "chain.clickjacking-pii"), None)
+    assert chain is not None
+    assert chain["framing"] == "framing.degraded"
+
+
+def test_compose_message_forge_chain_from_open_listener() -> None:
+    """An open message listener is its own chain: the forged-message defect
+    needs no framing primitive at all."""
+    tm = _extract(
+        'window.addEventListener("message", function (e) {'
+        ' if (e.data && e.data.action === "CONSENT_UPDATE")'
+        ' { gtag("consent", "update"); } });'
+    )
+
+    chains = compose_chains(tm, [])
+
+    assert [c["family"] for c in chains] == ["chain.message-forge"]
+    assert chains[0]["reproduced"] is False
+
+
+def test_compose_no_chains_from_plain_map() -> None:
+    tm = _extract("console.log(1); var a = 2;")
+
+    assert compose_chains(tm, []) == []
+
+
+def test_run_records_chains_when_framing_findings_present(
+    ctx: ModuleContext,
+) -> None:
+    """Frameaudit finding + deepdiver run = composed chains in the store,
+    still candidates (G2 unproven) and still zero extra requests."""
+    ctx.evidence.record_finding(
+        Finding(
+            module="frameaudit",
+            target=PAGE,
+            severity="medium",
+            title="framing protection absent: page is frameable",
+            evidence={
+                "family": "framing.absent",
+                "xfo": "absent",
+                "frame_ancestors": "absent",
+            },
+        )
+    )
+    out, http = _run(
+        ctx,
+        pages={PAGE: (200, HTML_WITH_BUNDLE), BUNDLE_URL: (200, WING_BUNDLE)},
+    )
+
+    res = out["results"][0]
+    assert http.gets == [PAGE, BUNDLE_URL]
+    assert res["requests"] == 2  # collection only -- composing is free
+    families = {c["family"] for c in res["chains"]}
+    assert "chain.clickjacking-pii" in families
+    assert "chain.message-forge" in families
+
+    chain_rows = [
+        r
+        for r in ctx.evidence.findings_for(PAGE)
+        if r["evidence"].get("family", "").startswith("chain.")
+    ]
+    assert chain_rows
+    assert all(r["module"] == "deepdiver" for r in chain_rows)
+    # chain candidates are unproven by construction (G2)
+    assert all(r["evidence"]["reproduced"] is False for r in chain_rows)
+
+
+def test_run_without_framing_findings_records_no_clickjacking_chain(
+    ctx: ModuleContext,
+) -> None:
+    """No frameaudit finding for this target: only the message-forge chain
+    (if any) can exist -- the clickjacking chain is not invented."""
+    out, _ = _run(
+        ctx,
+        pages={PAGE: (200, HTML_WITH_BUNDLE), BUNDLE_URL: (200, WING_BUNDLE)},
+    )
+
+    families = {c["family"] for c in out["results"][0]["chains"]}
+    assert families == {"chain.message-forge"}

@@ -1031,6 +1031,68 @@ def test_policy_class_is_pure_and_offline() -> None:
     assert klass == "framing.absent-without-action"
 
 
+def _chain_finding(
+    store: EvidenceStore,
+    family: str = "chain.clickjacking-pii",
+    reproduced: bool = False,
+) -> int:
+    return _ev_finding(
+        store,
+        "deepdiver",
+        "victim.test",
+        "info",
+        "clickjacking chain candidate",
+        {
+            "family": family,
+            "primitives": ["framing.absent", "route.public:/check"],
+            "routes": ["/check"],
+            "reproduced": reproduced,
+        },
+    )
+
+
+def test_policy_class_marks_unreproduced_chains() -> None:
+    """A deepdiver chain is a candidate by construction until the reproducer
+    demonstrates it (Doktrin 3-Gate G2: no inferential claims)."""
+    from saber.plugins.triage import policy_class
+
+    f = {
+        "id": 2,
+        "module": "deepdiver",
+        "target": "victim.test",
+        "severity": "info",
+        "title": "chain candidate",
+        "evidence": {"family": "chain.clickjacking-pii", "reproduced": False},
+    }
+    klass, _ = policy_class(f, [f])
+    assert klass == "chain.composed-unreproduced"
+
+
+def test_chains_without_reproduction_become_candidates(ctx: ModuleContext) -> None:
+    """The composed chain never reaches the reportable list or the model."""
+    _chain_finding(ctx.evidence)
+
+    out = TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+
+    res = out["results"][0]
+    assert res["ranked"] == []
+    assert [c["policy_class"] for c in res["candidates"]] == [
+        "chain.composed-unreproduced"
+    ]
+
+
+def test_reproduced_chain_stays_ranked(ctx: ModuleContext) -> None:
+    """The reproducer's proof is what flips the class: a reproduced chain
+    is reportable evidence, not research material."""
+    _chain_finding(ctx.evidence, reproduced=True)
+
+    out = TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+
+    res = out["results"][0]
+    assert res["candidates"] == []
+    assert res["ranked"]
+
+
 def test_frameable_without_security_action_becomes_candidate(
     ctx: ModuleContext,
 ) -> None:
