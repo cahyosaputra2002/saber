@@ -1216,3 +1216,18 @@ def test_end_to_end_synthetic_wing_vector_reproduced(ctx: ModuleContext) -> None
     assert "deepdiver.start" in actions
     assert "deepdiver.done" in actions
     assert "deepdiver.reproduction" in actions
+
+
+# ------------------------------------------------- registry
+
+
+def test_registered_in_registry() -> None:
+    """The CLI resolves modules by name: an unregistered plugin is
+    unreachable from `saber scan` -- the gap that hid deepdiver until the
+    Fase 3 live attempt."""
+    from saber.core.registry import registry
+
+    import saber.plugins.deepdiver  # noqa: F401  (import registers)
+
+    assert "deepdiver" in registry.names()
+    assert registry.get("deepdiver").risk_level == "passive"

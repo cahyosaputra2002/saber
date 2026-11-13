@@ -1062,3 +1062,8 @@ class DeepdiverPlugin(SaberPlugin):
                 )
             )
         return bundles, bundle_errors
+
+
+from ..core.registry import registry  # noqa: E402
+
+registry.register(DeepdiverPlugin())
