@@ -53,6 +53,7 @@ _MODULES = [
     "saber.plugins.hashcrack",
     "saber.plugins.webverify",
     "saber.plugins.frameaudit",
+    "saber.plugins.deepdiver",
     "saber.plugins.wireless",
     "saber.plugins.accesscontrol",
     "saber.plugins.sessionrpc",
@@ -259,6 +260,19 @@ def scan(
                 typer.echo(f"      capture file: {res['file']}")
             elif "page" in res and res.get("dry_run"):  # cdpcapture plan
                 typer.echo(f"    [plan] browse {res['page']} (harvest + capture)")
+            elif "bundles" in res:  # deepdiver
+                typer.echo(
+                    f"    {res['target']}: bundles={len(res['bundles'])}"
+                    f" requests={res.get('requests', '?')}"
+                    + (" [dry-run]" if res.get("dry_run") else "")
+                )
+                if res.get("error"):
+                    typer.echo(f"      [!] {res['error']}")
+                for err in res.get("bundle_errors") or []:
+                    typer.echo(f"      [bundle error] {err['url']}: {err['error']}")
+                for f in res["findings"]:
+                    sev = str(f.get("severity", "info")).upper()
+                    typer.echo(f"      [{sev}] {f.get('title', 'finding')}")
             elif "status" in res:  # probe
                 redirect = f" -> {res['final_url']}" if res.get("redirected") else ""
                 kind = f":{res['auth_kind']}" if res.get("auth_kind") else ""

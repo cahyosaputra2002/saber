@@ -178,6 +178,12 @@ DEFAULT_CONFIG = {
             "action_check": False,
             "cdp_port": 9223,
         },
+        # deepdiver: JS bundle trust-map extraction (Fase 2). Pasif: satu
+        # GET halaman + satu GET per script src dalam scope. Timeout 30
+        # karena bundle bisa berukuran MB.
+        "deepdiver": {
+            "timeout_sec": 30,
+        },
         # wireless: read-only netsh WiFi site survey (Windows only).
         "wireless": {"timeout_sec": 25},
         "hydra": {
@@ -387,6 +393,11 @@ class GuardrailConfig:
     # opt-in. cdp_port targets the operator's dedicated test Chrome.
     frameaudit_action_check: bool = False
     frameaudit_cdp_port: int = 9223
+
+    # --- deepdiver (JS bundle trust-map extraction; passive GETs) -----------
+    # Mirrors the collector stage: one page GET + one GET per in-scope
+    # script src; the extraction stages add no requests.
+    deepdiver_timeout_sec: int = 30
     # --- wireless (read-only netsh site survey, Windows) -------------------
     wireless_timeout_sec: int = 25
     hydra_binary: str | None = None
@@ -530,6 +541,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     hashcrack_mod = mods.get("hashcrack") or {}
     webverify_mod = mods.get("webverify") or {}
     frameaudit_mod = mods.get("frameaudit") or {}
+    deepdiver_mod = mods.get("deepdiver") or {}
     wireless_mod = mods.get("wireless") or {}
     hydra_mod = mods.get("hydra") or {}
     capture_mod = mods.get("capture") or {}
@@ -923,6 +935,11 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         frameaudit_cdp_port=int(
             frameaudit_mod.get(
                 "cdp_port", DEFAULT_CONFIG["modules"]["frameaudit"]["cdp_port"]
+            )
+        ),
+        deepdiver_timeout_sec=int(
+            deepdiver_mod.get(
+                "timeout_sec", DEFAULT_CONFIG["modules"]["deepdiver"]["timeout_sec"]
             )
         ),
         wireless_timeout_sec=int(
