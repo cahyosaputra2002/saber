@@ -1350,6 +1350,174 @@ def test_yaml_reproduce_and_cdp_port_map_to_config(tmp_path: Path) -> None:
     assert defaults.deepdiver_cdp_port == 9223
 
 
+# ------------------------------------- reproducer victim step + form hook (Fase 3)
+#
+# Field reality (delivery.wing.com/check, passive DOM probe 13 Nov): the
+# PII POST to Salesforce fires ONLY when the victim interacts -- type the
+# address, click Search -- so a bare navigation can never reach the sink.
+# The victim step is a CRAFTED interaction: default off, per-route, and
+# the audit trail must say it ran. The hR() submit is a DOM form POST,
+# not XHR/fetch, so the hook must also patch HTMLFormElement.prototype.
+# Live probe selectors (the field widget, verbatim):
+#   input#addressInput (placeholder "Enter your delivery address")
+#   button[type=submit].check-but (text "Search")
+#   iframe[name=hiddenFrame] style="display: none" (0x0)
+
+_VICTIM_JS = "__victim_step_marker__"
+
+
+class _VictimFakeCdpWire(FakeCdpWire):
+    """Fake whose page reacts to the victim step: the widget flow fires
+    the hR() form-submit to the sink host. Before the victim step runs,
+    no sink call exists -- bare navigation sees nothing."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.victim_ran = False
+
+    def command(
+        self, method: str, params: dict | None = None, timeout: float = 10.0
+    ) -> dict:
+        if method == "Runtime.evaluate" and _VICTIM_JS in (params or {}).get(
+            "expression", ""
+        ):
+            self.commands.append((method, dict(params or {})))
+            self.victim_ran = True
+            # the crafted victim interaction fires the form submit record
+            self.sink_calls = list(self.sink_calls) + [
+                {
+                    "method": "FORM",
+                    "url": f"https://{_SINK_HOST}/servlet/servlet.WebToLead",
+                }
+            ]
+            return {"result": {"value": "ok"}}
+        return super().command(method, params, timeout)
+
+
+def test_reproducer_captures_hooked_form_submit() -> None:
+    """hR() builds a DOM form and submits it -- not XHR/fetch. A hooked
+    HTMLFormElement.prototype.submit records the action URL with method
+    FORM, and the verdict accepts it as the same G2 proof class."""
+    wire = FakeCdpWire(
+        sink_calls=(
+            {
+                "method": "FORM",
+                "url": f"https://{_SINK_HOST}/servlet/servlet.WebToLead",
+            },
+        )
+    )
+
+    verdict, _ = _reproduce(_clickjacking_chain(), wire)
+
+    assert verdict["reproduced"] is True
+    assert verdict["sink_calls"][0]["method"] == "FORM"
+
+
+def test_victim_step_fires_the_sink_bare_navigation_cannot() -> None:
+    """The victim step is what separates unproven from reproduced on a
+    flow that needs interaction: without the step the same page stays
+    unproven; with it the form submit reaches the sink host."""
+    bare = _VictimFakeCdpWire()
+    verdict_bare, _ = _reproduce(_clickjacking_chain(), bare)
+    assert verdict_bare["reproduced"] is False
+    assert bare.victim_ran is False
+
+    live = _VictimFakeCdpWire()
+    verdict_live, w = _reproduce(
+        _clickjacking_chain(), live, victim_js={"/check": _VICTIM_JS}
+    )
+    assert verdict_live["reproduced"] is True
+    assert verdict_live["victim_step"] is True
+    assert live.victim_ran is True
+    # the victim JS is evaluated AFTER navigation, BEFORE the reader
+    exprs = [p.get("expression", "") for m, p in w.commands if m == "Runtime.evaluate"]
+    assert any(_VICTIM_JS in e for e in exprs)
+
+
+def test_victim_step_never_runs_without_the_script() -> None:
+    """Default off, no consent: a reproducer without victim_js sends no
+    interaction command at all -- the audit contract stays passive."""
+    wire = _VictimFakeCdpWire()
+    _reproduce(_clickjacking_chain(), wire)
+
+    assert not wire.victim_ran
+    exprs = [
+        p.get("expression", "") for m, p in wire.commands if m == "Runtime.evaluate"
+    ]
+    assert not any(_VICTIM_JS in e for e in exprs)
+
+
+def test_victim_step_only_runs_for_its_route() -> None:
+    """The script is per-route: a victim_js keyed to another route must
+    not fire on this chain's route."""
+    wire = _VictimFakeCdpWire()
+    verdict, _ = _reproduce(
+        _clickjacking_chain(), wire, victim_js={"/other": _VICTIM_JS}
+    )
+
+    assert verdict["reproduced"] is False
+    assert wire.victim_ran is False
+
+
+def test_victim_step_still_bills_one_navigation(ctx: ModuleContext) -> None:
+    """One victim interaction is the same single reproduction navigation
+    budget: the audit must stay at 1 request per chain, and the
+    reproduction audit notes the victim step ran."""
+    _plant_framing(ctx)
+    wire = _VictimFakeCdpWire()
+    plugin = DeepdiverPlugin(
+        http=FakeHttp(pages=_wing_pages()),
+        reproducer=CdpReproducer(
+            wire=wire, settle_sec=0.0, victim_js={"/check": _VICTIM_JS}
+        ),
+    )
+
+    out = plugin.run([PAGE], ctx)
+
+    res = out["results"][0]
+    chain = next(c for c in res["chains"] if c["family"] == "chain.clickjacking-pii")
+    assert chain["reproduced"] is True
+    assert res["requests"] == 3  # 2 collection GETs + 1 reproduction navigation
+    assert "deepdiver.reproduction" in _audit_actions(ctx)
+
+
+def test_yaml_victim_js_maps_to_config(tmp_path: Path) -> None:
+    """modules.deepdiver.victim_js must reach GuardrailConfig as a
+    route-keyed map -- a silently-ignored key is a false contract
+    (Pelajaran #148), and a consent-gated crafted interaction can never
+    be enabled by accident."""
+    from saber.core.config import load_config
+
+    path = tmp_path / "victim.yaml"
+    path.write_text(
+        "modules:\n  deepdiver:\n    reproduce: true\n"
+        '    victim_js:\n      "/check": "__victim_marker__"\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg.deepdiver_victim_js == {"/check": "__victim_marker__"}
+
+    plain = tmp_path / "plain.yaml"
+    plain.write_text("modules: {}\n", encoding="utf-8")
+    assert load_config(plain).deepdiver_victim_js == {}
+
+
+def test_victim_step_builds_from_config(ctx: ModuleContext) -> None:
+    """The config-built reproducer carries the victim map; the documented
+    route key reaches CdpReproducer without injection."""
+    plugin = DeepdiverPlugin(http=FakeHttp())
+    cfg = GuardrailConfig(
+        deepdiver_reproduce=True,
+        deepdiver_cdp_port=9224,
+        deepdiver_victim_js={"/check": _VICTIM_JS},
+    )
+    ctx_flagged = ModuleContext(scope=ctx.scope, evidence=ctx.evidence, config=cfg)
+
+    built = plugin._reproducer_for(ctx_flagged)
+    assert isinstance(built, CdpReproducer)
+    assert built.victim_js == {"/check": _VICTIM_JS}
+
+
 # ------------------------------------------------- end-to-end (2e)
 #
 # The synthetic rehearsal of the Fase 3 hunt: one run moves the whole

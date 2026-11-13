@@ -511,6 +511,10 @@ _HOOK_JS = (
     "if(typeof f==='function'){window.fetch=function(u,o){"
     "rec((o&&o.method)||'GET',u);return f.apply(this,arguments);};}}"
     "catch(e){}"
+    "try{var s=HTMLFormElement.prototype.submit;"
+    "HTMLFormElement.prototype.submit=function(){"
+    "try{rec('FORM',this.action);}catch(e){}"
+    "return s.apply(this,arguments);};}catch(e){}"
     "})();"
 )
 _READER_JS = (
@@ -600,11 +604,19 @@ class CdpReproducer:
         timeout: float = 10.0,
         settle_sec: float = 1.0,
         wire: Any = None,
+        victim_js: dict[str, str] | None = None,
+        victim_settle_sec: float = 5.0,
     ) -> None:
         self.port = port
         self.timeout = timeout
         self.settle_sec = settle_sec
         self._wire = wire
+        # The victim step is a CRAFTED INTERACTION (default off, per-route):
+        # the consented simulation of what a tricked user does on the public
+        # route -- e.g. type the address and click Search on /check -- so the
+        # impact sink that only fires on interaction becomes observable.
+        self.victim_js = dict(victim_js or {})
+        self.victim_settle_sec = victim_settle_sec
 
     def reproduce(
         self,
@@ -676,6 +688,19 @@ class CdpReproducer:
                     time.sleep(self.settle_sec)
             if self.settle_sec:
                 time.sleep(self.settle_sec)  # let post-load scripts fire
+            victim_step = False
+            victim = self.victim_js.get(route)
+            if victim:
+                # the consented simulated victim interaction: drives the flow
+                # a bare navigation cannot (submit-only-on-interaction sinks)
+                wire.command(
+                    "Runtime.evaluate",
+                    {"expression": victim, "returnByValue": True},
+                    timeout=self.timeout,
+                )
+                if self.victim_settle_sec:
+                    time.sleep(self.victim_settle_sec)  # let the flow fire
+                victim_step = True
             resp = wire.command(
                 "Runtime.evaluate",
                 {"expression": _READER_JS, "returnByValue": True},
@@ -722,6 +747,7 @@ class CdpReproducer:
             "sink_calls": sink_calls,
             "resource_hits": resource_hits,
             "state_hits": state_hits,
+            "victim_step": victim_step,
             "requests": 1,
         }
 
@@ -776,7 +802,10 @@ class DeepdiverPlugin(SaberPlugin):
         if self._reproducer is not None:
             return self._reproducer
         if ctx.config.deepdiver_reproduce:
-            return CdpReproducer(port=ctx.config.deepdiver_cdp_port)
+            return CdpReproducer(
+                port=ctx.config.deepdiver_cdp_port,
+                victim_js=ctx.config.deepdiver_victim_js,
+            )
         return None
 
     # -- helpers ------------------------------------------------------

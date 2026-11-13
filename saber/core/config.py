@@ -184,10 +184,16 @@ DEFAULT_CONFIG = {
         # reproduce (default off): muat route publik di browser CDP
         # operator untuk membuktikan chain secara runtime (Doktrin G2) --
         # opt-in karena ia menambah page load per chain.
+        # victim_js (default kosong): peta route->JS langkah korban
+        # SIMULASI (crafted interaction) yang hanya boleh dinyalakan
+        # dengan consent eksplisit operator -- mensimulasikan apa yang
+        # dilakukan korban terkecoh (input alamat + klik submit) supaya
+        # sink yang hanya merespon interaksi bisa dibuktikan.
         "deepdiver": {
             "timeout_sec": 30,
             "reproduce": False,
             "cdp_port": 9223,
+            "victim_js": {},
         },
         # wireless: read-only netsh WiFi site survey (Windows only).
         "wireless": {"timeout_sec": 25},
@@ -408,6 +414,11 @@ class GuardrailConfig:
     # the operator's dedicated test Chrome.
     deepdiver_reproduce: bool = False
     deepdiver_cdp_port: int = 9223
+    # Fase 3: per-route simulated victim interaction for the reproducer.
+    # CONSENT-GATED crafted interaction (empty by default): the JS runs on
+    # the live route and simulates the tricked user. Never enabled by a
+    # default; the audit trail records it (verdict victim_step=True).
+    deepdiver_victim_js: dict[str, str] = field(default_factory=dict)
     # --- wireless (read-only netsh site survey, Windows) -------------------
     wireless_timeout_sec: int = 25
     hydra_binary: str | None = None
@@ -962,6 +973,12 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
             deepdiver_mod.get(
                 "cdp_port", DEFAULT_CONFIG["modules"]["deepdiver"]["cdp_port"]
             )
+        ),
+        deepdiver_victim_js=dict(
+            deepdiver_mod.get(
+                "victim_js", DEFAULT_CONFIG["modules"]["deepdiver"]["victim_js"]
+            )
+            or {}
         ),
         wireless_timeout_sec=int(
             wireless_mod.get(
