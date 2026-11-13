@@ -24,6 +24,7 @@ from saber.core.config import GuardrailConfig
 from saber.core.http import HttpResponse
 from saber.plugins.deepdiver import (
     Bundle,
+    CdpReproducer,
     DeepdiverPlugin,
     TrustMap,
     compose_chains,
@@ -801,3 +802,350 @@ def test_run_without_framing_findings_records_no_clickjacking_chain(
 
     families = {c["family"] for c in out["results"][0]["chains"]}
     assert families == {"chain.message-forge"}
+
+
+# ------------------------------------------------- CDP reproduction (2d)
+#
+# The G2 proof engine: ONE navigation per chain. Hooks are armed BEFORE
+# page scripts run (Page.addScriptToEvaluateOnNewDocument), the public
+# route is loaded once, and the verdict is read from what the LIVE page
+# actually sent -- never from inference. The wire is injectable, so no
+# test ever touches a browser.
+
+_SINK_HOST = "webto.salesforce.com"
+
+
+class FakeCdpWire:
+    """Deterministic CDP stand-in, mirroring test_frameaudit's fake wire:
+    answers from canned browser state and records every command."""
+
+    def __init__(
+        self,
+        resources: tuple[str, ...] = (),
+        sink_calls: tuple[dict[str, Any], ...] = (),
+        page_text: str = "",
+        ready_state: str = "complete",
+        nav_error_text: str | None = None,
+        fail_on: set[str] | None = None,
+    ) -> None:
+        self.commands: list[tuple[str, dict[str, Any]]] = []
+        self.resources = list(resources)
+        self.sink_calls = list(sink_calls)
+        self.page_text = page_text
+        self.ready_state = ready_state
+        self.nav_error_text = nav_error_text
+        self.fail_on = set(fail_on or ())
+
+    def command(
+        self, method: str, params: dict | None = None, timeout: float = 10.0
+    ) -> dict:
+        self.commands.append((method, dict(params or {})))
+        if method in self.fail_on:
+            raise RuntimeError(f"CDP command failed: {method}")
+        if method == "Page.navigate":
+            if self.nav_error_text:
+                return {"errorText": self.nav_error_text}
+            return {}
+        if method == "Runtime.evaluate":
+            expr = (params or {}).get("expression", "")
+            if "readyState" in expr:
+                return {"result": {"value": self.ready_state}}
+            return {
+                "result": {
+                    "value": json.dumps(
+                        {
+                            "calls": list(self.sink_calls),
+                            "resources": list(self.resources),
+                            "page_text": self.page_text,
+                        }
+                    )
+                }
+            }
+        return {}
+
+
+def _clickjacking_chain(
+    sinks: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    return {
+        "family": "chain.clickjacking-pii",
+        "title": "clickjacking chain candidate",
+        "primitives": ["framing.absent", "route.public:/check"],
+        "routes": ["/check"],
+        "sinks": sinks
+        if sinks is not None
+        else [{"kind": "sink.post_external", "host": _SINK_HOST}],
+        "framing": "framing.absent",
+        "reproduced": False,
+    }
+
+
+def _reproduce(
+    chain: dict[str, Any],
+    wire: FakeCdpWire,
+    **kwargs: Any,
+) -> tuple[dict[str, Any], FakeCdpWire]:
+    verdict = CdpReproducer(wire=wire, settle_sec=0.0, **kwargs).reproduce(
+        chain, "https://in-scope.test"
+    )
+    return verdict, wire
+
+
+def _nav_url(wire: FakeCdpWire) -> str:
+    for method, params in wire.commands:
+        if method == "Page.navigate":
+            return str(params.get("url", ""))
+    return ""
+
+
+def test_reproducer_captures_resource_request_to_sink_host() -> None:
+    """The browser's own resource log showing a request to the chain's
+    third-party sink host is the G2 proof: data left the victim page."""
+    wire = FakeCdpWire(resources=(f"https://{_SINK_HOST}/servlet/servlet.WebToLead",))
+
+    verdict, w = _reproduce(_clickjacking_chain(), wire)
+
+    assert verdict["reproduced"] is True
+    assert verdict["checked_via"] == "cdp"
+    assert verdict["requests"] == 1
+    assert _nav_url(w) == "https://in-scope.test/check"
+    assert verdict["resource_hits"] == [
+        f"https://{_SINK_HOST}/servlet/servlet.WebToLead"
+    ]
+
+
+def test_reproducer_captures_hooked_sink_call() -> None:
+    """Hooks armed before page scripts catch the XHR/fetch the live bundle
+    issues -- the shape of the hR() submit in the wing research."""
+    wire = FakeCdpWire(
+        sink_calls=(
+            {
+                "method": "POST",
+                "url": f"https://{_SINK_HOST}/servlet/servlet.WebToLead",
+            },
+        )
+    )
+
+    verdict, w = _reproduce(_clickjacking_chain(), wire)
+
+    assert verdict["reproduced"] is True
+    assert verdict["sink_calls"] == [
+        {
+            "method": "POST",
+            "url": f"https://{_SINK_HOST}/servlet/servlet.WebToLead",
+        }
+    ]
+    methods = [m for m, _ in w.commands]
+    assert "Page.addScriptToEvaluateOnNewDocument" in methods
+    # hooks are armed BEFORE the navigation fires
+    assert methods.index("Page.addScriptToEvaluateOnNewDocument") < methods.index(
+        "Page.navigate"
+    )
+
+
+def test_reproducer_state_transitions_are_supporting_evidence() -> None:
+    """A terminal state seen in the live DOM is recorded, but alone it does
+    not prove impact: G2 needs the captured sink request."""
+    wire = FakeCdpWire(page_text="Status: CONTACT_FORM_SUBMITTED")
+
+    verdict = CdpReproducer(wire=wire, settle_sec=0.0).reproduce(
+        _clickjacking_chain(), "https://in-scope.test", ("CONTACT_FORM_SUBMITTED",)
+    )
+
+    assert verdict["reproduced"] is False  # nothing was sent
+    assert verdict["state_hits"] == ["CONTACT_FORM_SUBMITTED"]
+
+
+def test_reproducer_without_sink_request_stays_unproven() -> None:
+    """A page that talked only to its own host: unproven, not failed."""
+    wire = FakeCdpWire(resources=("https://in-scope.test/api/ping",))
+
+    verdict, _ = _reproduce(_clickjacking_chain(), wire)
+
+    assert verdict["reproduced"] is False
+    assert verdict["checked_via"] == "cdp"
+    assert "error" not in verdict
+
+
+def test_reproducer_wire_failure_is_unproven_never_raised() -> None:
+    """A dead transport is a recorded unproven verdict, never a crash --
+    frameaudit gate-2 semantics: failure means 'not proven', not 'no bug'."""
+    wire = FakeCdpWire(fail_on={"Page.navigate"})
+
+    verdict, _ = _reproduce(_clickjacking_chain(), wire)
+
+    assert verdict["reproduced"] is False
+    assert verdict["checked_via"] == "failed"
+    assert "CDP command failed" in verdict["error"]
+
+
+def test_reproducer_navigation_error_is_unproven() -> None:
+    wire = FakeCdpWire(nav_error_text="net::ERR_CONNECTION_REFUSED")
+
+    verdict, _ = _reproduce(_clickjacking_chain(), wire)
+
+    assert verdict["reproduced"] is False
+    assert verdict["checked_via"] == "failed"
+
+
+def test_reproducer_page_never_loading_is_unproven() -> None:
+    wire = FakeCdpWire(ready_state="interactive")
+
+    verdict, _ = _reproduce(_clickjacking_chain(), wire, timeout=0.05)
+
+    assert verdict["reproduced"] is False
+    assert verdict["checked_via"] == "failed"
+    assert "load-complete" in verdict["error"]
+
+
+def test_reproducer_chain_without_route_is_skipped() -> None:
+    """A chain with no navigable route (message-forge needs an attacker
+    page to prove) is recorded as skipped: the browser is never touched."""
+    chain = _clickjacking_chain()
+    chain["routes"] = []
+
+    verdict, w = _reproduce(chain, FakeCdpWire())
+
+    assert verdict["reproduced"] is False
+    assert verdict["checked_via"] == "skipped"
+    assert verdict["requests"] == 0
+    assert w.commands == []
+
+
+def test_reproducer_chain_without_observable_sink_host_is_skipped() -> None:
+    """The runtime proof is a captured request to a third-party sink host;
+    a hidden-iframe-only chain has no host to watch (documented limit)."""
+    chain = _clickjacking_chain(
+        sinks=[{"kind": "sink.iframe_hidden", "iframe_name": "hiddenFrame"}]
+    )
+
+    verdict, w = _reproduce(chain, FakeCdpWire())
+
+    assert verdict["reproduced"] is False
+    assert verdict["checked_via"] == "skipped"
+    assert w.commands == []
+
+
+def _plant_framing(ctx: ModuleContext) -> None:
+    ctx.evidence.record_finding(
+        Finding(
+            module="frameaudit",
+            target=PAGE,
+            severity="medium",
+            title="framing protection absent: page is frameable",
+            evidence={
+                "family": "framing.absent",
+                "xfo": "absent",
+                "frame_ancestors": "absent",
+            },
+        )
+    )
+
+
+def _wing_pages() -> dict[str, tuple[int, str]]:
+    return {PAGE: (200, HTML_WITH_BUNDLE), BUNDLE_URL: (200, WING_BUNDLE)}
+
+
+def test_run_with_reproducer_flips_chain_and_bills_one_navigation(
+    ctx: ModuleContext,
+) -> None:
+    """The wing chain in a live run: collection (2 GETs) + 1 reproduction
+    navigation, and the recorded chain finding carries reproduced=True --
+    the key triage's policy-class gate reads to keep it ranked."""
+    _plant_framing(ctx)
+    wire = FakeCdpWire(resources=(f"https://{_SINK_HOST}/servlet/servlet.WebToLead",))
+    plugin = DeepdiverPlugin(
+        http=FakeHttp(pages=_wing_pages()),
+        reproducer=CdpReproducer(wire=wire, settle_sec=0.0),
+    )
+
+    out = plugin.run([PAGE], ctx)
+
+    res = out["results"][0]
+    chain = next(c for c in res["chains"] if c["family"] == "chain.clickjacking-pii")
+    assert chain["reproduced"] is True
+    assert res["requests"] == 3  # 2 collection GETs + 1 reproduction navigation
+    assert "deepdiver.reproduction" in _audit_actions(ctx)
+
+    rows = [
+        r
+        for r in ctx.evidence.findings_for(PAGE)
+        if r["evidence"].get("family") == "chain.clickjacking-pii"
+    ]
+    assert rows
+    assert rows[0]["evidence"]["reproduced"] is True
+    assert rows[0]["evidence"]["reproduction"]["checked_via"] == "cdp"
+
+
+def test_run_reproducer_off_by_default(ctx: ModuleContext) -> None:
+    """deepdiver_reproduce defaults off: chains stay candidates, the
+    browser is never touched, no reproduction is audited."""
+    _plant_framing(ctx)
+    out, _ = _run(ctx, pages=_wing_pages())
+
+    res = out["results"][0]
+    assert res["requests"] == 2
+    assert all(c["reproduced"] is False for c in res["chains"])
+    assert "deepdiver.reproduction" not in _audit_actions(ctx)
+
+
+def test_reproducer_never_runs_in_dry_run(ctx: ModuleContext) -> None:
+    """dry_run plans without navigating: the intent is audited and the
+    reproducer is never consulted, even when injected."""
+    _plant_framing(ctx)
+    wire = FakeCdpWire()
+    plugin = DeepdiverPlugin(
+        http=FakeHttp(pages=_wing_pages()),
+        reproducer=CdpReproducer(wire=wire, settle_sec=0.0),
+    )
+    ctx.dry_run = True
+
+    out = plugin.run([PAGE], ctx)
+
+    assert out["results"][0]["dry_run"] is True
+    assert wire.commands == []
+
+
+def test_reproducer_resolution_injection_wins_over_config(
+    ctx: ModuleContext,
+) -> None:
+    """Injection wins; the config flag builds from the documented port;
+    with neither the reproducer stays off. Resolution never connects."""
+    plugin = DeepdiverPlugin(http=FakeHttp())
+    assert plugin._reproducer_for(ctx) is None
+
+    cfg = GuardrailConfig(deepdiver_reproduce=True, deepdiver_cdp_port=9224)
+    ctx_flagged = ModuleContext(scope=ctx.scope, evidence=ctx.evidence, config=cfg)
+    built = plugin._reproducer_for(ctx_flagged)
+    assert isinstance(built, CdpReproducer)
+    assert built.port == 9224
+
+    injected = CdpReproducer(wire=FakeCdpWire())
+    assert (
+        DeepdiverPlugin(http=FakeHttp(), reproducer=injected)._reproducer_for(
+            ctx_flagged
+        )
+        is injected
+    )
+
+
+def test_yaml_reproduce_and_cdp_port_map_to_config(tmp_path: Path) -> None:
+    """modules.deepdiver.reproduce/cdp_port must actually reach
+    GuardrailConfig -- a silently-ignored key is a false contract (the
+    ctlogs regression, Pelajaran #148)."""
+    from saber.core.config import load_config
+
+    path = tmp_path / "repro.yaml"
+    path.write_text(
+        "modules:\n  deepdiver:\n    reproduce: true\n    cdp_port: 9224\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg.deepdiver_reproduce is True
+    assert cfg.deepdiver_cdp_port == 9224
+
+    plain = tmp_path / "plain.yaml"
+    plain.write_text("modules: {}\n", encoding="utf-8")
+    defaults = load_config(plain)
+    assert defaults.deepdiver_reproduce is False
+    assert defaults.deepdiver_cdp_port == 9223

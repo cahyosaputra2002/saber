@@ -25,7 +25,10 @@ report, and the collector has no opinion on that.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+import time
+import urllib.request
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
@@ -347,6 +350,24 @@ _CLICKJACKING_PII = "chain.clickjacking-pii"
 _MESSAGE_FORGE = "chain.message-forge"
 
 
+def _chain_sink_row(sink: dict[str, Any]) -> dict[str, Any]:
+    """A chain sink pointer: kind + proof pointer, plus the one
+    runtime-observable key the reproducer (Fase 2d) needs: the host for an
+    external POST, the iframe name for a hidden submit target."""
+    row = {
+        "kind": sink["kind"],
+        "snippet": sink["snippet"],
+        "bundle": sink["bundle"],
+        "line": sink["line"],
+    }
+    detail = sink.get("detail") or {}
+    if sink["kind"] == "sink.post_external":
+        row["host"] = detail.get("host")
+    elif sink["kind"] == "sink.iframe_hidden":
+        row["iframe_name"] = detail.get("iframe_name")
+    return row
+
+
 def compose_chains(
     trust_map: TrustMap, framing_findings: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -396,15 +417,7 @@ def compose_chains(
                 ),
                 "primitives": primitives,
                 "routes": list(public),
-                "sinks": [
-                    {
-                        "kind": s["kind"],
-                        "snippet": s["snippet"],
-                        "bundle": s["bundle"],
-                        "line": s["line"],
-                    }
-                    for s in pii_posts + hidden
-                ],
+                "sinks": [_chain_sink_row(s) for s in pii_posts + hidden],
                 "framing": framing,
                 "reproduced": False,
             }
@@ -419,19 +432,250 @@ def compose_chains(
                 ),
                 "primitives": ["sink.postmessage_listener"],
                 "routes": [],
-                "sinks": [
-                    {
-                        "kind": s["kind"],
-                        "snippet": s["snippet"],
-                        "bundle": s["bundle"],
-                        "line": s["line"],
-                    }
-                    for s in open_listeners
-                ],
+                "sinks": [_chain_sink_row(s) for s in open_listeners],
                 "reproduced": False,
             }
         )
     return chains
+
+
+# ---------- CDP reproduction (Fase 2d; 1 navigation per chain) ----------
+#
+# The G2 proof engine. The composer names a chain; the reproducer loads the
+# public route ONCE in the operator's dedicated test Chrome with sink hooks
+# armed BEFORE page scripts run, then reads what the live page actually
+# sent. Verdict rules (frameaudit gate-2 semantics):
+#   - a request to a chain sink host captured -> reproduced: True
+#   - page quiet / transport dead            -> unproven, never 'no bug'
+# The proof is the captured request: DOM state hits ride along as
+# supporting evidence only.
+
+_HOOK_JS = (
+    "(function(){"
+    "window.__deepdiver_sink_calls=[];"
+    "var rec=function(m,u){"
+    "try{window.__deepdiver_sink_calls.push({method:m,url:String(u)});}"
+    "catch(e){}};"
+    "try{var o=XMLHttpRequest.prototype.open;"
+    "XMLHttpRequest.prototype.open=function(m,u){rec(m,u);"
+    "return o.apply(this,arguments);};}catch(e){}"
+    "try{var f=window.fetch;"
+    "if(typeof f==='function'){window.fetch=function(u,o){"
+    "rec((o&&o.method)||'GET',u);return f.apply(this,arguments);};}}"
+    "catch(e){}"
+    "})();"
+)
+_READER_JS = (
+    "(function(){"
+    "var calls=[];"
+    "try{calls=(window.__deepdiver_sink_calls||[]).map(function(c){"
+    "return{method:c.method,url:String(c.url)};});}catch(e){}"
+    "var res=[];"
+    "try{res=performance.getEntriesByType('resource').map(function(e){"
+    "return e.name;});}catch(e){}"
+    "var text='';"
+    "try{text=((document.body&&document.body.innerText)||'')"
+    ".slice(0,4000);}catch(e){}"
+    "return JSON.stringify({calls:calls,resources:res,page_text:text});"
+    "})()"
+)
+
+
+def _host_of(url: str) -> str:
+    return (urlsplit(url).hostname or "").lower()
+
+
+class _RealCdpWire:
+    """Live Chrome DevTools Protocol session for chain reproduction. A
+    deliberate self-contained copy of the frameaudit/cdpcapture transport
+    rather than a cross-plugin import: plugins here import only ..core."""
+
+    def __init__(self, port: int, timeout: float) -> None:
+        self.port = port
+        self.timeout = timeout
+        self._ws: Any = None
+        self._next_id = 1
+
+    def _connect(self) -> None:
+        if self._ws is not None:
+            return
+        try:
+            import websocket  # type: ignore[import-untyped]
+        except ImportError as exc:  # pragma: no cover - depends on env
+            raise RuntimeError(
+                "websocket-client is required for deepdiver chain"
+                " reproduction: pip install websocket-client"
+            ) from exc
+        targets = json.load(
+            urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json", timeout=2)
+        )
+        pages = [t for t in targets if t.get("type") == "page"]
+        if not pages:
+            raise RuntimeError(f"no page target on CDP port {self.port}")
+        self._ws = websocket.create_connection(
+            pages[0]["webSocketDebuggerUrl"], timeout=self.timeout, suppress_origin=True
+        )
+
+    def command(
+        self, method: str, params: dict | None = None, timeout: float = 10.0
+    ) -> dict:
+        self._connect()
+        mid = self._next_id
+        self._next_id += 1
+        self._ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self._ws.settimeout(max(0.1, deadline - time.monotonic()))
+            try:
+                msg = json.loads(self._ws.recv())
+            except Exception:
+                continue
+            if msg.get("id") == mid:
+                if "error" in msg:
+                    raise RuntimeError(f"{method}: {msg['error']}")
+                return msg.get("result", {})
+        raise TimeoutError(f"CDP command timeout: {method}")
+
+
+class CdpReproducer:
+    """Gate-2 proof for composed chains: ONE CDP navigation per chain.
+
+    Loads the chain's first public route in the operator's test Chrome
+    (default port 9223) and reads what the live page actually sent to the
+    chain's third-party sink hosts -- the impact evidence the doktrin
+    demands. `wire` is injectable for hermetic tests; the real transport
+    connects lazily on the first reproduce() and never at import time."""
+
+    def __init__(
+        self,
+        port: int = 9223,
+        timeout: float = 10.0,
+        settle_sec: float = 1.0,
+        wire: Any = None,
+    ) -> None:
+        self.port = port
+        self.timeout = timeout
+        self.settle_sec = settle_sec
+        self._wire = wire
+
+    def reproduce(
+        self,
+        chain: dict[str, Any],
+        base_url: str,
+        states: list[str] | tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """Reproduce one chain: navigate to its first public route once and
+        read the live evidence. Chains without a route or without an
+        observable external sink host are skipped, never invented."""
+        routes = [r for r in (chain.get("routes") or []) if r]
+        hosts = {
+            str(s["host"]).lower()
+            for s in chain.get("sinks") or []
+            if s.get("kind") == "sink.post_external" and s.get("host")
+        }
+        if not routes:
+            return {
+                "reproduced": False,
+                "checked_via": "skipped",
+                "reason": "chain has no navigable public route",
+                "requests": 0,
+            }
+        if not hosts:
+            return {
+                "reproduced": False,
+                "checked_via": "skipped",
+                "reason": (
+                    "no external sink host to observe: the runtime proof is"
+                    " a captured request to a third-party sink"
+                ),
+                "requests": 0,
+            }
+        route = routes[0]
+        url = urljoin(base_url, route)
+        wire = (
+            self._wire
+            if self._wire is not None
+            else _RealCdpWire(self.port, self.timeout)
+        )
+        try:
+            wire.command("Page.enable", timeout=self.timeout)
+            # hooks must be armed BEFORE page scripts run, so the page's
+            # own XHR/fetch calls are captured rather than missed
+            wire.command(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": _HOOK_JS},
+                timeout=self.timeout,
+            )
+            nav = wire.command("Page.navigate", {"url": url}, timeout=self.timeout)
+            if nav.get("errorText"):
+                raise RuntimeError(f"navigation failed for {url}: {nav['errorText']}")
+            deadline = time.monotonic() + self.timeout
+            while True:
+                state = (
+                    wire.command(
+                        "Runtime.evaluate",
+                        {"expression": "document.readyState"},
+                        timeout=self.timeout,
+                    ).get("result", {})
+                ).get("value", "")
+                if state == "complete":
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        f"page never reached load-complete: {url} (state={state})"
+                    )
+                if self.settle_sec:
+                    time.sleep(self.settle_sec)
+            if self.settle_sec:
+                time.sleep(self.settle_sec)  # let post-load scripts fire
+            resp = wire.command(
+                "Runtime.evaluate",
+                {"expression": _READER_JS, "returnByValue": True},
+                timeout=self.timeout,
+            )
+            if "exceptionDetails" in resp:
+                detail = resp["exceptionDetails"]
+                raise RuntimeError(
+                    "reader probe threw: "
+                    + str(
+                        detail.get("exception", {}).get(
+                            "description", detail.get("text", "unknown error")
+                        )
+                    )
+                )
+            value = (resp.get("result") or {}).get("value")
+            payload: dict[str, Any] = (
+                json.loads(value) if isinstance(value, str) else (value or {})
+            )
+        except Exception as exc:
+            return {
+                "reproduced": False,
+                "checked_via": "failed",
+                "error": str(exc),
+                "route": route,
+                "url": url,
+                "requests": 1,
+            }
+        calls = payload.get("calls") or []
+        resources = payload.get("resources") or []
+        page_text = payload.get("page_text") or ""
+        sink_calls = [
+            c
+            for c in calls
+            if isinstance(c, dict) and _host_of(str(c.get("url", ""))) in hosts
+        ]
+        resource_hits = [r for r in resources if _host_of(str(r)) in hosts]
+        state_hits = sorted({s for s in states if s and s in page_text})
+        return {
+            "reproduced": bool(sink_calls or resource_hits),
+            "checked_via": "cdp",
+            "route": route,
+            "url": url,
+            "sink_calls": sink_calls,
+            "resource_hits": resource_hits,
+            "state_hits": state_hits,
+            "requests": 1,
+        }
 
 
 class _ScriptCollector(HTMLParser):
@@ -466,13 +710,26 @@ class DeepdiverPlugin(SaberPlugin):
         timeout_sec: Any = _UNSET,
         http: HttpProvider | None = None,
         max_bundles: int = 8,
+        reproducer: Any = None,
     ) -> None:
         """`timeout_sec` falls back to GuardrailConfig.deepdiver_timeout_sec
-        unless set here (bundle bodies can be megabytes, hence 30s)."""
+        unless set here (bundle bodies can be megabytes, hence 30s).
+        `reproducer` (CdpReproducer) wins over config when injected."""
         self._explicit = timeout_sec is not self._UNSET
         self.timeout_sec = 30 if timeout_sec is self._UNSET else int(timeout_sec)
         self.http: HttpProvider = http if http is not None else RealHttp()
         self.max_bundles = max_bundles
+        self._reproducer = reproducer
+
+    def _reproducer_for(self, ctx: ModuleContext) -> Any | None:
+        """Which reproducer applies on this run, if any. Explicit injection
+        wins over config, exactly like frameaudit's assessor; with neither
+        it stays off -- reproduction drives a live browser page load."""
+        if self._reproducer is not None:
+            return self._reproducer
+        if ctx.config.deepdiver_reproduce:
+            return CdpReproducer(port=ctx.config.deepdiver_cdp_port)
+        return None
 
     # -- helpers ------------------------------------------------------
 
@@ -656,11 +913,36 @@ class DeepdiverPlugin(SaberPlugin):
             and f["evidence"].get("family") in ("framing.absent", "framing.degraded")
         ]
         chains = compose_chains(trust_map, framing_findings)
+        # Fase 2d: ONE CDP navigation per chain (opt-in). The verdict flips
+        # `reproduced`, so the chain findings are recorded AFTER the attempt
+        # -- triage's policy-class gate must read the proven state.
+        requests = 1 + len(bundles)
+        reproducer = self._reproducer_for(ctx)
+        reproductions: list[dict[str, Any]] = []
+        if reproducer is not None:
+            states = [t["to"] for t in trust_map.state_machines]
+            for chain in chains:
+                verdict = reproducer.reproduce(chain, base, states)
+                chain["reproduced"] = bool(verdict.get("reproduced"))
+                chain["reproduction"] = verdict
+                requests += int(verdict.get("requests") or 0)
+                reproductions.append(verdict)
         for chain in chains:
             findings.append(
                 self._record(ctx, target, "info", chain["title"], dict(chain))
             )
-        requests = 1 + len(bundles)
+        if reproductions:
+            ctx.evidence.audit(
+                actor=self.name,
+                action="deepdiver.reproduction",
+                target=target,
+                detail={
+                    "attempts": len(reproductions),
+                    "reproduced": sum(1 for v in reproductions if v.get("reproduced")),
+                    "requests": sum(int(v.get("requests") or 0) for v in reproductions),
+                    "note": "one CDP navigation per chain (opt-in)",
+                },
+            )
         ctx.evidence.audit(
             actor=self.name,
             action="deepdiver.done",
@@ -675,6 +957,7 @@ class DeepdiverPlugin(SaberPlugin):
                 "transitions": len(trust_map.state_machines),
                 "chains": len(chains),
                 "framing_findings": len(framing_findings),
+                "reproductions": len(reproductions),
                 "requests": requests,
                 "note": "extraction adds no requests beyond collection",
             },

@@ -181,8 +181,13 @@ DEFAULT_CONFIG = {
         # deepdiver: JS bundle trust-map extraction (Fase 2). Pasif: satu
         # GET halaman + satu GET per script src dalam scope. Timeout 30
         # karena bundle bisa berukuran MB.
+        # reproduce (default off): muat route publik di browser CDP
+        # operator untuk membuktikan chain secara runtime (Doktrin G2) --
+        # opt-in karena ia menambah page load per chain.
         "deepdiver": {
             "timeout_sec": 30,
+            "reproduce": False,
+            "cdp_port": 9223,
         },
         # wireless: read-only netsh WiFi site survey (Windows only).
         "wireless": {"timeout_sec": 25},
@@ -398,6 +403,11 @@ class GuardrailConfig:
     # Mirrors the collector stage: one page GET + one GET per in-scope
     # script src; the extraction stages add no requests.
     deepdiver_timeout_sec: int = 30
+    # Fase 2d: opt-in runtime chain reproduction via CDP. Off by default:
+    # it drives a live browser page load (one per chain). cdp_port targets
+    # the operator's dedicated test Chrome.
+    deepdiver_reproduce: bool = False
+    deepdiver_cdp_port: int = 9223
     # --- wireless (read-only netsh site survey, Windows) -------------------
     wireless_timeout_sec: int = 25
     hydra_binary: str | None = None
@@ -940,6 +950,17 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         deepdiver_timeout_sec=int(
             deepdiver_mod.get(
                 "timeout_sec", DEFAULT_CONFIG["modules"]["deepdiver"]["timeout_sec"]
+            )
+        ),
+        deepdiver_reproduce=bool(
+            deepdiver_mod.get(
+                "reproduce",
+                DEFAULT_CONFIG["modules"]["deepdiver"]["reproduce"],
+            )
+        ),
+        deepdiver_cdp_port=int(
+            deepdiver_mod.get(
+                "cdp_port", DEFAULT_CONFIG["modules"]["deepdiver"]["cdp_port"]
             )
         ),
         wireless_timeout_sec=int(
