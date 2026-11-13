@@ -1149,3 +1149,70 @@ def test_yaml_reproduce_and_cdp_port_map_to_config(tmp_path: Path) -> None:
     defaults = load_config(plain)
     assert defaults.deepdiver_reproduce is False
     assert defaults.deepdiver_cdp_port == 9223
+
+
+# ------------------------------------------------- end-to-end (2e)
+#
+# The synthetic rehearsal of the Fase 3 hunt: one run moves the whole
+# pipeline -- collect, extract, compose, reproduce -- against the literal
+# shape of the Issue 585135317 research.
+
+
+def test_end_to_end_synthetic_wing_vector_reproduced(ctx: ModuleContext) -> None:
+    """Plant the frameaudit finding, serve the wing page + bundle, give the
+    reproducer a live page that talks to the sink host: the chain must be
+    composed AND reproduced, and the evidence store must carry the proof."""
+    _plant_framing(ctx)
+    wire = FakeCdpWire(
+        resources=("https://webto.salesforce.com/servlet/servlet.WebToLead",)
+    )
+    plugin = DeepdiverPlugin(
+        http=FakeHttp(pages=_wing_pages()),
+        reproducer=CdpReproducer(wire=wire, settle_sec=0.0),
+    )
+
+    out = plugin.run([PAGE], ctx)
+    res = out["results"][0]
+
+    # stage 1: collection = the page GET + one in-scope bundle, nothing more
+    assert res["requests"] == 3  # 2 GETs + 1 reproduction navigation
+    assert [b["url"] for b in res["bundles"]] == [BUNDLE_URL]
+
+    # stage 2: static extraction read the bundle text
+    tm = res["trust_map"]
+    assert "/check" in tm["routes"]
+    assert tm["route_gates"]["/check"]["public"] is True
+    assert any(
+        s["kind"] == "sink.post_external"
+        and s["detail"]["host"] == "webto.salesforce.com"
+        for s in tm["sinks"]
+    )
+
+    # stage 3: composition from the recorded primitives
+    chains = {c["family"]: c for c in res["chains"]}
+    assert "chain.clickjacking-pii" in chains
+    assert chains["chain.clickjacking-pii"]["framing"] == "framing.absent"
+
+    # stage 4: reproduction -- the live page sent to the sink host
+    assert chains["chain.clickjacking-pii"]["reproduced"] is True
+    assert chains["chain.message-forge"]["reproduced"] is False  # no route
+
+    # the recorded finding carries the proof triage's gate reads
+    chain_row = next(
+        r
+        for r in ctx.evidence.findings_for(PAGE)
+        if r["evidence"].get("family") == "chain.clickjacking-pii"
+    )
+    assert chain_row["module"] == "deepdiver"
+    assert chain_row["evidence"]["reproduced"] is True
+    repro = chain_row["evidence"]["reproduction"]
+    assert repro["checked_via"] == "cdp"
+    assert repro["resource_hits"] == [
+        "https://webto.salesforce.com/servlet/servlet.WebToLead"
+    ]
+
+    # audit trail
+    actions = _audit_actions(ctx)
+    assert "deepdiver.start" in actions
+    assert "deepdiver.done" in actions
+    assert "deepdiver.reproduction" in actions

@@ -152,6 +152,8 @@ target, dan perintah laporan — evidence/secret tidak pernah masuk chat.
 | `probe` | active | First touch HTTP: **tepat 1 GET per target** — status, redirect, server tech, cookie flags, security headers, body error non-2xx (excerpt) | tidak ada |
 | `sessionrpc` | exploit | Replay terotentikasi delta-tunggal dari capture cURL: 1 modifikasi per mode (origin/authstrip/attacker/preflight/simple/orignull/tokenleak), klasifikasi CORS dari status + header saja, budget keras fail-closed; `tokenleak` = delta-nol: replay verbatim sesi sendiri, body sendiri dipindai pola token sesi (nama pola saja, nilai tak pernah keluar) | capture cURL (berisi sesi) |
 | `cdpcapture` | active | Panen request terotentikasi dari sesi browser operator via CDP: navigasi halaman (0 crafted request — observasi browsing biasa), capture RPC yang replayable sebagai file cURL, sintesis Cookie dari getAllCookies saat race extraInfo | `websocket-client` + Chrome dgn `--remote-debugging-port` |
+| `frameaudit` | passive | Audit framing/isolation: 1 GET per target, verdict dari header saja (XFO/CSP frame-ancestors/COOP/CORP/cookie flags); **v2 opt-in action check** — muat halaman di Chrome CDP operator untuk mencatat aksi security-relevant 1-klik dari DOM (Doktrin 3-Gate G2) | `websocket-client` (hanya action check) |
+| `deepdiver` | passive | Trust-map dari isi bundle JS: koleksi pasif (1 GET halaman + 1 GET/script in-scope) → ekstraksi statis (route/gate/state machine/4 keluarga sink, nol request) → komposisi chain candidate → **reproduksi CDP opt-in** (1 navigasi per chain, bukti = request ke host sink tertangkap) | `websocket-client` (hanya reproduksi) |
 
 ### `recon`
 
@@ -916,6 +918,85 @@ python -m saber scan www.wing.com --modules sessionrpc              # uji captur
 Dependency: `websocket-client` (lihat README; di-import lazily sehingga
 core saber tetap berjalan tanpa dependency ini — hanya modul cdpcapture
 yang membutuhkannya).
+
+### `frameaudit`
+
+Audit framing/isolation untuk kelas clickjacking, lahir dari dua vonis
+Google VRP yang dibalikkan oleh **vektor demonstrable** (Issue 585135317,
+Pelajaran #165/#166/#171). Satu plain GET per target; verdict dibaca murni
+dari **header respons** (body tak pernah diperiksa/direkam): X-Frame-Options,
+CSP `frame-ancestors` (termasuk skema/wildcard yang tak dihormati browser
+modern = `degraded`), COOP/COEP/CORP, SameSit+Secure cookie flags.
+
+**v2 action check (opt-in, Doktrin 3-Gate G2):** verdict header-only tak
+cukup — vendor menutup kelas "attack scenario unrealistic" kecuali halaman
+memang memiliki aksi security-relevant. `frameaudit_action_check` memuat
+halaman sekali di Chrome CDP operator (port `frameaudit_cdp_port`, default
+9223) dan mencatat **aksi 1-klik** dari DOM: POST form, field PII **berdasar
+tipe** (email/tel/password atau pattern name/id), dan jumlah form. Asesor
+adalah **fact provider**, bukan hakim: nilai field TIDAK PERNAH dibaca.
+Hasilnya menunggangi finding framing sebagai `security_action` — key yang
+dibaca gate policy-class triage (`framing.absent-without-action`: framing
+absent tanpa aksi terbukti = kelas vendor-closed → downgrade ke candidate).
+Kegagalan check = verdict unproven (`checked_via: failed`), tak pernah
+raise: doktrin menyatakan kegagalan = belum terbukti, bukan "tidak ada bug".
+
+Config: `modules.frameaudit` — `timeout_sec` (15), `action_check` (false),
+`cdp_port` (9223). Tak pernah menjalankan action check di dry_run maupun di
+halaman protected.
+
+```bash
+python -m saber scan www.wing.com --modules frameaudit --dry-run
+python -m saber scan www.wing.com --modules frameaudit   # header audit
+# action check: tulis modules.frameaudit.action_check: true di saber.yaml,
+# lalu jalankan scan (operator wajib punya Chrome test di 9223)
+```
+
+### `deepdiver`
+
+Analisis **isi** bundle JS — celah yang tak diisi modul manapun
+(webexplore=crawler, probe=header, frameaudit=framing/aksi). Empat tahap,
+anggaran request konsisten dengan engagement:
+
+1. **Koleksi (pasif):** 1 GET halaman + 1 GET per `<script src>` yang
+   host-nya in-scope (HTMLParser, bukan regex). Third-party/inline/skema
+   non-http di-skip dan diaudit. Evidence = pointer provenans
+   (url/sha256/size), bukan konten MB.
+2. **Ekstraksi statis (nol request):** teks bundle dibaca tanpa JS parser:
+   route literal, companion `app-<name>`, verdict publik-vs-ber-gate per
+   route (gate markers dalam window ±400 char), state machine
+   `UPPER_SNAKE→UPPER_SNAKE`, dan 4 keluarga sink — `sink.iframe_hidden`
+   (iframe hidden + submit path `f.target`), `sink.postmessage_listener`
+   (listener tanpa `e.origin` check), `sink.post_external` (POST ke host
+   eksternal + marker PII), `sink.dynamic_exec`. Semua record = proof
+   pointer (kind + sha[:8] + offset + line + snippet), tak pernah nilai.
+3. **Komposisi chain (nol request):** `chain.clickjacking-pii` (framing
+   absent/degraded AND route publik AND sink PII/hidden) dan
+   `chain.message-forge` (open listener). Sang composer **mencatat**
+   kombinasi primitif tererekam, tak pernah menghakimi (Doktrin: LLM/composer
+   bukan hakim). Chain = **CANDIDATE** sampai dibuktikan.
+4. **Reproduksi CDP (opt-in, 1 navigasi per chain):** `deepdiver_reproduce`
+   memuat route publik chain di Chrome CDP operator, hook XHR/fetch
+   dipasang **sebelum** skrip halaman jalan, lalu dibaca apa yang **halaman
+   hidup benar-benar kirim**. `reproduced: True` = ada request ke host sink
+   chain yang tertangkap (hooked call atau performance resource entry).
+   State DOM = evidence pendukung saja. Kegagalan = unproven, tak pernah
+   raise. Gate policy-class triage: chain tak terbukti =
+   `chain.composed-unreproduced` → candidate; chain terbukti tetap diranked.
+
+Config: `modules.deepdiver` — `timeout_sec` (30), `reproduce` (false),
+`cdp_port` (9223). Dependency `websocket-client` hanya untuk reproduksi
+(lazy import).
+
+```bash
+python -m saber scan www.wing.com --modules deepdiver --dry-run
+python -m saber scan www.wing.com --modules deepdiver   # trust map + chains
+# reproduksi: tulis modules.deepdiver.reproduce: true di saber.yaml,
+# lalu jalankan scan (operator wajib punya Chrome test di 9223)
+```
+
+Alur doktrin: `frameaudit` → `deepdiver` → `triage` (scanner → candidates →
+gate; lihat `docs/DOKTRIN-HUNTING.md`).
 
 ## Bentuk target yang diterima
 
