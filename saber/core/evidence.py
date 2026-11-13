@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS triage (
     finding_id INTEGER NOT NULL,
     target TEXT NOT NULL,
     rank INTEGER NOT NULL,            -- 1 = highest priority
-    priority TEXT NOT NULL,           -- critical | high | medium | low | info
+    priority TEXT NOT NULL,           -- critical | high | medium | low | info | candidate (policy-class gate downgrade, see triage plugin)
     rationale TEXT NOT NULL,
     evidence_hash TEXT NOT NULL       -- sha256 of the triaged finding blob
 );

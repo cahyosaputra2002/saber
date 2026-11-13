@@ -312,6 +312,18 @@ def scan(
                         f" finding={row['finding_id']}"
                         f" — {row['rationale']}"
                     )
+                cands = res.get("candidates") or []
+                if cands:
+                    typer.echo(
+                        f"    {res['target']}: {len(cands)} candidate(s)"
+                        " downgraded by the policy-class gate (Doktrin 3-Gate G1)"
+                    )
+                    for row in cands[:10]:
+                        typer.echo(
+                            f"      [{row['policy_class']}]"
+                            f" finding={row['finding_id']}"
+                            f" — {row['rationale']}"
+                        )
             elif "job_id" in res:  # exploit
                 typer.echo(
                     f"    {res['target']}: module={res['module']}"

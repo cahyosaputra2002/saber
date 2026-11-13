@@ -2,7 +2,7 @@
 
 The ranking methodology follows VulnHunter (Apache-2.0, nealbridges/VulnHunter):
 move from pattern-matching to *provability*. A scanner says a pattern matched;
-triage says whether an attacker can actually use it. Two things are added on
+triage says whether an attacker can actually use it. Three things are added on
 top of the raw severity:
 
 1. An **exploitability score** for every finding, computed offline from
@@ -22,6 +22,15 @@ top of the raw severity:
 2. An **attack-path narrative** for high-priority findings: "attacker does X
    -> gets Y -> reaches Z", built only from facts present in the results.
    Missing context is omitted, never invented.
+
+3. A **policy-class gate** in front of both (Doktrin 3-Gate, gate 1 — see
+   docs/DOKTRIN-HUNTING.md): a finding whose *class* the vendor already
+   receives as intended is a guaranteed false positive, however exploitable
+   it looks — two Google VRP verdicts closed whole classes this way. The
+   register of invalid classes is mechanically detectable from recorded
+   evidence alone, so it runs before scoring: downgraded findings become
+   *candidates* (research material kept in the store, ranked after every
+   reportable finding) and never reach the model's prompt.
 
 The model ranks findings using these signals; it NEVER decides what gets
 exploited. It produces a ranked list with rationale, and an operator reads it
@@ -500,6 +509,82 @@ def _known_exploited_hit(
     return None
 
 
+# ---------- Gate 1: the policy-class register (Doktrin 3-Gate) ----------
+#
+# The register of classes a vendor verdict has already closed as
+# "received-as-intended" / "working as intended". A finding on it can never
+# be reported — the report is a guaranteed false positive, and false
+# positives have a real cost (Pelajaran #165/#166: Google's review modal
+# predicted both verdicts before submit). Entries are detected mechanically
+# from recorded evidence only, and the register grows ONLY when a verdict
+# closes a new class. Never extend it on inference.
+
+CLASS_FRAMING_WITHOUT_ACTION = "framing.absent-without-action"
+_REASON_FRAMING_WITHOUT_ACTION = (
+    "framing protection absent or ineffective (XFO/CSP frame-ancestors) and"
+    " no security-relevant 1-click action proven on the page; the vendor"
+    " closed this class as an unrealistic attack scenario unless the page"
+    " exposes a public 1-click security-relevant action"
+    " (Doktrin 3-Gate G1; Pelajaran #166)"
+)
+CLASS_CORS_DECORATIVE = "cors.decorative-when-auth-enforced"
+_REASON_CORS_DECORATIVE = (
+    "reflected ACAO with Allow-Credentials, but no replay of the same target"
+    " shows the endpoint answering without the origin-bound Authorization"
+    " header, so no credentialed cross-origin read exists"
+    " (Doktrin 3-Gate G1; Pelajaran #171)"
+)
+
+
+def policy_class(
+    finding: dict[str, Any], findings: list[dict[str, Any]]
+) -> tuple[str, str] | None:
+    """Gate 1 of the hunting doktrin: return (class_id, reason) when the
+    finding's class is on the vendor-invalid register, else None.
+
+    Determined from recorded evidence only — no network call, no model
+    judgement, no store required (a bare finding dict answers). Sibling
+    findings of the same target are consulted for cross-finding proofs, the
+    same way the exploitability signals do."""
+    ev = finding.get("evidence") or {}
+    if not isinstance(ev, dict):
+        return None
+    module = str(finding.get("module", ""))
+
+    if module == "frameaudit":
+        family = str(ev.get("family", ""))
+        # XFO ALLOW-FROM and scheme/wildcard frame-ancestors are honored by
+        # no modern browser: a "degraded" page is as frameable as an
+        # unprotected one, so both families are the same class.
+        if family in ("framing.absent", "framing.degraded"):
+            action = ev.get("security_action")
+            proven = isinstance(action, dict) and action.get("present") is True
+            if not proven:
+                return (
+                    CLASS_FRAMING_WITHOUT_ACTION,
+                    _REASON_FRAMING_WITHOUT_ACTION,
+                )
+
+    if module == "sessionrpc":
+        cls = ev.get("classification") or {}
+        if isinstance(cls, dict) and cls.get("misconfig_chain"):
+            # The chain is only a readable primitive when the endpoint also
+            # answers without the origin-bound Authorization header (a
+            # cookie-only replay succeeded). Without that proof the reflected
+            # ACAO is decorative: the attacker page cannot mint the hash.
+            readable = any(
+                isinstance(f.get("evidence"), dict)
+                and isinstance(f.get("evidence", {}).get("classification"), dict)
+                and f["evidence"]["classification"].get("cookie_only_auth")
+                for f in findings
+                if str(f.get("module", "")) == "sessionrpc"
+                and f.get("target") == finding.get("target")
+            )
+            if not readable:
+                return (CLASS_CORS_DECORATIVE, _REASON_CORS_DECORATIVE)
+    return None
+
+
 def _exposure_reason(
     finding: dict[str, Any], findings: list[dict[str, Any]]
 ) -> str | None:
@@ -901,9 +986,14 @@ class TriagePlugin(SaberPlugin):
         target: str,
         rows: list[dict[str, Any]],
         findings: list[dict[str, Any]],
+        rank_from: int = 1,
     ) -> None:
+        """Record triage rows, numbered from `rank_from`. Downgraded
+        candidates are persisted after the reportable rows, so rank ordering
+        keeps reportable output first and one priority filter separates the
+        two."""
         by_id = {f["id"]: f for f in findings}
-        for i, row in enumerate(rows, start=1):
+        for i, row in enumerate(rows, start=rank_from):
             f = by_id[row["finding_id"]]
             store.record_triage(
                 finding_id=row["finding_id"],
@@ -926,9 +1016,50 @@ class TriagePlugin(SaberPlugin):
             findings = ctx.evidence.findings_for(target)
             if not findings:
                 results.append(
-                    {"target": target, "ranked": [], "note": "no findings recorded"}
+                    {
+                        "target": target,
+                        "ranked": [],
+                        "candidates": [],
+                        "note": "no findings recorded",
+                    }
                 )
                 continue
+
+            # Gate 1 (Doktrin 3-Gate): partition before anything else. A
+            # class the vendor already receives as intended can never be
+            # reportable, and the gate is offline and deterministic, so it
+            # runs before the model is ever prompted or a score spent.
+            verdicts = {f["id"]: policy_class(f, findings) for f in findings}
+            candidates = [f for f in findings if verdicts[f["id"]] is not None]
+            reportable = [f for f in findings if verdicts[f["id"]] is None]
+            cand_rows = [
+                {
+                    "finding_id": f["id"],
+                    "priority": "candidate",
+                    "policy_class": verdicts[f["id"]][0],
+                    "rationale": "[{}] {}".format(
+                        verdicts[f["id"]][0], verdicts[f["id"]][1]
+                    ),
+                }
+                for f in candidates
+            ]
+            if candidates:
+                ctx.evidence.audit(
+                    actor="triage",
+                    action="triage.policy_class",
+                    target=target,
+                    detail={
+                        "downgraded": [
+                            {
+                                "id": f["id"],
+                                "class": verdicts[f["id"]][0],
+                                "reason": verdicts[f["id"]][1],
+                            }
+                            for f in candidates
+                        ],
+                        "kept": len(reportable),
+                    },
+                )
 
             ctx.evidence.audit(
                 actor="triage",
@@ -936,13 +1067,42 @@ class TriagePlugin(SaberPlugin):
                 target=target,
                 detail={
                     "findings": len(findings),
+                    "reportable": len(reportable),
+                    "downgraded": len(candidates),
                     "llm_endpoint": ctx.config.llm_base_url,
                 },
             )
 
+            if not reportable:
+                # Every finding failed the gate: nothing to rank. Candidates
+                # are still persisted — they are research material, and the
+                # store must show the class was assessed, not skipped.
+                self._persist(ctx.evidence, target, cand_rows, findings)
+                ctx.evidence.audit(
+                    actor="triage",
+                    action="triage.done",
+                    target=target,
+                    detail={
+                        "source": "policy-class gate",
+                        "ranked": 0,
+                        "candidates": len(cand_rows),
+                    },
+                )
+                results.append(
+                    {
+                        "target": target,
+                        "ranked": [],
+                        "candidates": cand_rows,
+                        "source": "policy-class gate",
+                        "note": "all findings failed the policy-class gate",
+                    }
+                )
+                continue
+
             # Scoring is offline and deterministic, so it happens in every mode
-            # — including dry_run, where the model is never prompted.
-            scored = self._score_all(findings, kev_cves)
+            # — including dry_run, where the model is never prompted. Only
+            # reportable findings are scored: candidates never reach the model.
+            scored = self._score_all(reportable, kev_cves)
             ctx.evidence.audit(
                 actor="triage",
                 action="triage.scored",
@@ -956,17 +1116,19 @@ class TriagePlugin(SaberPlugin):
                     actor="triage",
                     action="triage.dry_run",
                     target=target,
-                    detail={"would_prompt": self._build_prompt(findings, scored)[:500]},
+                    detail={
+                        "would_prompt": self._build_prompt(reportable, scored)[:500]
+                    },
                 )
-                rows = self._fallback(findings, scored)
+                rows = self._fallback(reportable, scored)
                 source = "dry-run (deterministic fallback)"
             else:
                 try:
                     client = self._ensure_client(ctx.config)
                     raw = client.complete(
-                        self._build_prompt(findings, scored), system=SYSTEM_PROMPT
+                        self._build_prompt(reportable, scored), system=SYSTEM_PROMPT
                     )
-                    parsed = self._parse_response(raw, findings)
+                    parsed = self._parse_response(raw, reportable)
                 except LlmError as exc:
                     parsed = None
                     ctx.evidence.audit(
@@ -976,7 +1138,7 @@ class TriagePlugin(SaberPlugin):
                         detail={"error": str(exc)},
                     )
                 if parsed is None:
-                    rows = self._fallback(findings, scored)
+                    rows = self._fallback(reportable, scored)
                     source = "fallback (model unavailable or untrustworthy)"
                     ctx.evidence.audit(
                         actor="triage",
@@ -988,27 +1150,46 @@ class TriagePlugin(SaberPlugin):
                     rows = parsed
                     source = f"model:{ctx.config.llm_model}"
 
-            by_id = {f["id"]: f for f in findings}
+            by_id = {f["id"]: f for f in reportable}
             ranked = [
                 dict(
                     self._annotate(
                         row,
                         by_id[row["finding_id"]],
-                        findings,
+                        reportable,
                         scored[row["finding_id"]],
                     ),
                     rank=i,
                 )
                 for i, row in enumerate(rows, start=1)
             ]
-            self._persist(ctx.evidence, target, ranked, findings)
+            self._persist(ctx.evidence, target, ranked, reportable)
+            if cand_rows:
+                self._persist(
+                    ctx.evidence,
+                    target,
+                    cand_rows,
+                    findings,
+                    rank_from=len(ranked) + 1,
+                )
             ctx.evidence.audit(
                 actor="triage",
                 action="triage.done",
                 target=target,
-                detail={"source": source, "ranked": len(ranked)},
+                detail={
+                    "source": source,
+                    "ranked": len(ranked),
+                    "candidates": len(cand_rows),
+                },
             )
-            results.append({"target": target, "ranked": ranked, "source": source})
+            results.append(
+                {
+                    "target": target,
+                    "ranked": ranked,
+                    "candidates": cand_rows,
+                    "source": source,
+                }
+            )
         return {"module": self.name, "results": results}
 
 

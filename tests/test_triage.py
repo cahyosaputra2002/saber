@@ -947,3 +947,290 @@ def test_xray_confirmed_injection_scores_like_sqlmap(ctx: ModuleContext) -> None
         )
     }
     assert by_module["xray"] == by_module["sqlmap"]
+
+
+# --- Gate 1: policy-class register (Doktrin 3-Gate; docs/DOKTRIN-HUNTING.md) --
+#
+# A finding whose CLASS the vendor already receives as intended can never be
+# reported, however exploitable it looks: the report is a guaranteed false
+# positive (two Google VRP verdicts, Pelajaran #165/#166/#171). Triage
+# downgrades such findings to *candidates* — research material kept out of
+# the reportable list and out of the model's prompt.
+
+
+def _frame_finding(
+    store: EvidenceStore,
+    family: str = "framing.absent",
+    security_action: dict | None = None,
+) -> int:
+    ev: dict = {"family": family, "xfo": "absent", "frame_ancestors": "absent"}
+    if security_action is not None:
+        ev["security_action"] = security_action
+    return _ev_finding(
+        store,
+        "frameaudit",
+        "victim.test",
+        "medium",
+        "framing protection absent: page is frameable (clickjacking candidate)",
+        ev,
+    )
+
+
+_CHAIN_CLASS = {
+    "origin_reflected": True,
+    "credentials_allowed": True,
+    "cookie_only_auth": False,
+    "preflight_approved": False,
+    "misconfig_chain": True,
+    "csrf_executable": False,
+}
+
+
+def _rpc_finding(
+    store: EvidenceStore,
+    title: str,
+    classification: dict,
+    mode: str = "origin",
+    status: int = 200,
+) -> int:
+    return _ev_finding(
+        store,
+        "sessionrpc",
+        "victim.test",
+        "medium",
+        title,
+        {
+            "url": "https://victim.test/rpc",
+            "mode": mode,
+            "status": status,
+            "cors": {
+                "access-control-allow-origin": "https://evil.example",
+                "access-control-allow-credentials": "true",
+            },
+            "classification": classification,
+            "token_patterns": [],
+            "requests_sent": 1,
+        },
+    )
+
+
+def test_policy_class_is_pure_and_offline() -> None:
+    """The register answers from a bare finding dict: no store, no network,
+    no model. Everything the gate needs is evidence already recorded."""
+    from saber.plugins.triage import policy_class
+
+    f = {
+        "id": 1,
+        "module": "frameaudit",
+        "target": "victim.test",
+        "severity": "medium",
+        "title": "frameable",
+        "evidence": {"family": "framing.absent"},
+    }
+    klass, _ = policy_class(f, [f])
+    assert klass == "framing.absent-without-action"
+
+
+def test_frameable_without_security_action_becomes_candidate(
+    ctx: ModuleContext,
+) -> None:
+    """A frameable page with no proven security-relevant 1-click action is
+    the class Google closed as 'attack scenario unrealistic' (Pelajaran #166):
+    research material, never a reportable finding."""
+    _frame_finding(
+        ctx.evidence, "framing.absent", {"present": False, "checked_via": "cdp"}
+    )
+
+    out = TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+
+    res = out["results"][0]
+    assert res["ranked"] == []
+    assert [c["policy_class"] for c in res["candidates"]] == [
+        "framing.absent-without-action"
+    ]
+
+
+def test_frameable_with_proven_action_stays_ranked(ctx: ModuleContext) -> None:
+    """frameaudit's CDP action check records a proven 1-click security
+    relevant action on the framed page: the class is valid and the finding
+    keeps its place in the ranked list."""
+    _frame_finding(
+        ctx.evidence,
+        "framing.absent",
+        {
+            "present": True,
+            "kinds": ["form.post.pii"],
+            "field_types": ["email"],
+            "form_count": 1,
+            "checked_via": "cdp",
+        },
+    )
+
+    out = TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+
+    res = out["results"][0]
+    assert res["candidates"] == []
+    assert res["ranked"][0]["finding_id"] == 1
+
+
+def test_framing_degraded_joins_the_absent_class(ctx: ModuleContext) -> None:
+    """ALLOW-FROM / scheme frame-ancestors are honored by no modern browser —
+    a degraded page is as frameable as an unprotected one, so the invalid
+    class covers both families."""
+    _frame_finding(
+        ctx.evidence, "framing.degraded", {"present": False, "checked_via": "cdp"}
+    )
+
+    out = TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+
+    assert [c["policy_class"] for c in out["results"][0]["candidates"]] == [
+        "framing.absent-without-action"
+    ]
+
+
+def test_frameable_action_unassessed_is_unproven(ctx: ModuleContext) -> None:
+    """No action check recorded (key absent) = the security-relevant action
+    is not proven, so the finding stays a candidate. Unproven is never
+    reportable under the doktrin's impact gate."""
+    _frame_finding(ctx.evidence, "framing.absent")  # no security_action key
+
+    out = TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+
+    assert out["results"][0]["ranked"] == []
+    assert len(out["results"][0]["candidates"]) == 1
+
+
+def test_cors_chain_with_auth_enforced_becomes_candidate(
+    ctx: ModuleContext,
+) -> None:
+    """misconfig_chain (ACAO reflection + Allow-Credentials) where no replay
+    of the same URL shows the endpoint answering without the origin-bound
+    Authorization header = CORS dekoratif (Pelajaran #171): no credentialed
+    cross-origin read exists, so the chain is a candidate.
+
+    A strict endpoint records no cookie_only_auth finding for the replay
+    (nothing to signal), so the gate sees an absence of proof — which is
+    exactly the doktrin's rule for the unproven."""
+    _rpc_finding(
+        ctx.evidence,
+        "CORS misconfig: Origin reflection with Allow-Credentials",
+        _CHAIN_CLASS,
+    )
+
+    out = TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+
+    res = out["results"][0]
+    assert res["ranked"] == []
+    assert [c["policy_class"] for c in res["candidates"]] == [
+        "cors.decorative-when-auth-enforced"
+    ]
+
+
+def test_cors_chain_with_cookie_only_auth_stays_ranked(
+    ctx: ModuleContext,
+) -> None:
+    """The same chain where the authstrip replay returned 2xx is a genuine
+    credentialed cross-origin read primitive — valid, ranked, not
+    downgraded."""
+    _rpc_finding(
+        ctx.evidence,
+        "CORS misconfig: Origin reflection with Allow-Credentials",
+        _CHAIN_CLASS,
+    )
+    _rpc_finding(
+        ctx.evidence,
+        "authstrip replay accepted",
+        dict(
+            _CHAIN_CLASS,
+            misconfig_chain=False,
+            origin_reflected=False,
+            credentials_allowed=False,
+            cookie_only_auth=True,
+        ),
+        mode="authstrip",
+        status=200,
+    )
+
+    out = TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+
+    res = out["results"][0]
+    assert res["candidates"] == []
+    assert len(res["ranked"]) == 2
+
+
+def test_candidates_persisted_after_ranked_and_separable(
+    ctx: ModuleContext,
+) -> None:
+    """Candidate rows land in the triage table with priority 'candidate' and
+    ranks after every reportable finding: triage_for keeps reportable output
+    first, and one filter separates the classes."""
+    _finding(ctx.evidence, "victim.test", "high", "SQLi")
+    _frame_finding(
+        ctx.evidence, "framing.absent", {"present": False, "checked_via": "cdp"}
+    )
+
+    TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+
+    rows = ctx.evidence.triage_for("victim.test")
+    assert [r["priority"] for r in rows] == ["high", "candidate"]
+    assert rows[1]["rank"] == 2
+    assert "framing.absent-without-action" in rows[1]["rationale"]
+
+
+def test_policy_class_is_audited(ctx: ModuleContext) -> None:
+    """Every downgrade is written to the audit log with its class and reason
+    — the operator can always see why a finding disappeared from the ranked
+    list."""
+    _finding(ctx.evidence, "victim.test", "high", "SQLi")
+    _frame_finding(
+        ctx.evidence, "framing.absent", {"present": False, "checked_via": "cdp"}
+    )
+
+    TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+
+    detail = _audit_detail(ctx, "triage.policy_class")
+    assert detail["kept"] == 1
+    assert detail["downgraded"][0]["id"] == 2
+    assert detail["downgraded"][0]["class"] == "framing.absent-without-action"
+    assert "Doktrin" in detail["downgraded"][0]["reason"]
+
+
+def test_model_never_sees_downgraded_findings(ctx: ModuleContext) -> None:
+    """The gate runs before the model: invalid classes never reach the
+    prompt, so model context and token budget are spent on reportable
+    findings only."""
+    _frame_finding(
+        ctx.evidence, "framing.absent", {"present": False, "checked_via": "cdp"}
+    )
+    sqli = _finding(ctx.evidence, "victim.test", "high", "SQLi")
+    model = StubModel(
+        json.dumps(
+            {"ranked": [{"id": sqli, "priority": "high", "rationale": "injected"}]}
+        )
+    )
+
+    TriagePlugin(client=model).run(["victim.test"], ctx)
+
+    payload = json.loads(model.prompts[0].split("\n", 1)[1])
+    assert [p["id"] for p in payload] == [sqli]
+    assert [p["title"] for p in payload] == ["SQLi"]
+
+
+def test_unaffected_classes_keep_current_behavior(ctx: ModuleContext) -> None:
+    """The register is deliberately small: scanner findings of classes that
+    no vendor verdict has closed stay ranked exactly as before."""
+    _ev_finding(
+        ctx.evidence,
+        "gobuster",
+        "victim.test",
+        "info",
+        "dir found",
+        {"path": "/admin", "status": 200},
+    )
+    _finding(ctx.evidence, "victim.test", "critical", "Log4Shell")
+
+    out = TriagePlugin(client=StubModel("not json")).run(["victim.test"], ctx)
+
+    res = out["results"][0]
+    assert res["candidates"] == []
+    assert [r["finding_id"] for r in res["ranked"]] == [2, 1]
