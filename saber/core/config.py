@@ -418,7 +418,7 @@ class GuardrailConfig:
     # CONSENT-GATED crafted interaction (empty by default): the JS runs on
     # the live route and simulates the tricked user. Never enabled by a
     # default; the audit trail records it (verdict victim_step=True).
-    deepdiver_victim_js: dict[str, str] = field(default_factory=dict)
+    deepdiver_victim_js: dict[str, Any] = field(default_factory=dict)
     # --- wireless (read-only netsh site survey, Windows) -------------------
     wireless_timeout_sec: int = 25
     hydra_binary: str | None = None

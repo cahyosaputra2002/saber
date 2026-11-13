@@ -615,7 +615,7 @@ class CdpReproducer:
         timeout: float = 10.0,
         settle_sec: float = 1.0,
         wire: Any = None,
-        victim_js: dict[str, str] | None = None,
+        victim_js: dict[str, Any] | None = None,
         victim_settle_sec: float = 5.0,
     ) -> None:
         self.port = port
@@ -626,8 +626,25 @@ class CdpReproducer:
         # the consented simulation of what a tricked user does on the public
         # route -- e.g. type the address and click Search on /check -- so the
         # impact sink that only fires on interaction becomes observable.
+        # Entry form: a plain JS string, or {"settle": seconds, "js": ...}
+        # when the widget needs a bootstrap wait BEFORE the typing (field
+        # truth: the wing autocomplete renders no predictions when the
+        # address is typed into a not-yet-bootstrapped input).
         self.victim_js = dict(victim_js or {})
         self.victim_settle_sec = victim_settle_sec
+
+    def _victim_entry(self, route: str) -> tuple[str, float]:
+        """Resolve the route's victim step: (JS expression, settle seconds
+        before the evaluation). A string entry is legacy (no settle)."""
+        entry = self.victim_js.get(route)
+        if isinstance(entry, dict):
+            expr = entry.get("js") or ""
+            try:
+                settle = float(entry.get("settle") or 0.0)
+            except (TypeError, ValueError):
+                settle = 0.0
+            return str(expr), max(0.0, settle)
+        return str(entry or ""), 0.0
 
     @staticmethod
     def _victim_clicks(resp: dict | None) -> list[tuple[str, float]]:
@@ -732,8 +749,12 @@ class CdpReproducer:
                 time.sleep(self.settle_sec)  # let post-load scripts fire
             victim_step = False
             victim_clicks = 0
-            victim = self.victim_js.get(route)
+            victim, victim_settle = self._victim_entry(route)
             if victim:
+                if victim_settle:
+                    # widget bootstrap: typing into a not-yet-live input
+                    # raises no predictions and the place click finds nothing
+                    time.sleep(victim_settle)
                 # the consented simulated victim interaction: drives the flow
                 # a bare navigation cannot (submit-only-on-interaction sinks)
                 vresp = wire.command(

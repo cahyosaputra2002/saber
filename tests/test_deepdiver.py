@@ -1702,6 +1702,66 @@ def test_victim_legacy_js_without_clicks_contract() -> None:
     assert not any(m == "Input.dispatchMouseEvent" for m, _ in w.commands)
 
 
+def test_victim_js_dict_form_waits_before_evaluation(monkeypatch) -> None:
+    """Dict form {"settle": N, "js": ...}: the bootstrap settle sleeps
+    BEFORE the victim JS is evaluated -- a too-early evaluation types
+    into a widget that has not bootstrapped yet (field truth: the wing
+    autocomplete needs ~4s; typing into a bare input raises no
+    predictions and the place click finds no .pac-item)."""
+    from saber.plugins import deepdiver as _dd
+
+    sleeps: list[float] = []
+    evaluated_at: list[float] = []
+    t0 = [0.0]
+
+    def fake_sleep(s: float) -> None:
+        sleeps.append(float(s))
+        t0[0] += float(s)
+
+    monkeypatch.setattr(_dd.time, "sleep", fake_sleep)
+    wire = _TrustedClickFakeCdpWire()
+
+    class _TimingWire(_TrustedClickFakeCdpWire):
+        def command(self, method, params=None, timeout=10.0):
+            if method == "Runtime.evaluate" and _VICTIM_JS in (params or {}).get(
+                "expression", ""
+            ):
+                evaluated_at.append(t0[0])
+            return super().command(method, params, timeout)
+
+    tw = _TimingWire()
+
+    _reproduce(
+        _clickjacking_chain(),
+        tw,
+        victim_settle_sec=0.0,
+        victim_js={"/check": {"settle": 4.0, "js": _VICTIM_JS}},
+    )
+
+    assert sleeps[:1] == [4.0]
+    assert evaluated_at and evaluated_at[0] >= 4.0
+
+
+def test_victim_js_dict_form_still_runs_clicks_contract() -> None:
+    """The dict form's js carries the same clicks contract: the whole
+    wing flow still fires through it."""
+    wire = _TrustedClickFakeCdpWire()
+
+    verdict, _ = _reproduce(
+        _clickjacking_chain(),
+        wire,
+        victim_js={"/check": {"settle": 0.0, "js": _VICTIM_JS}},
+    )
+
+    assert verdict["reproduced"] is True
+    assert verdict["victim_clicks"] == 3
+    assert _wire_presses(wire) == [
+        (716.0, 467.5),
+        (684.0, 495.0),
+        (938.0, 439.0),
+    ]
+
+
 def test_victim_trusted_clicks_still_bills_one_navigation(
     ctx: ModuleContext,
 ) -> None:
