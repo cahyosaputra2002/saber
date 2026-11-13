@@ -636,6 +636,205 @@ def test_trust_map_to_dict_is_json_serializable() -> None:
     assert json.loads(blob)["routes"] is not None
 
 
+# ------------------------------------------------- field-data fixes (Fase 3)
+#
+# Verbatim fragments of the LIVE delivery.wing.com bundle (passive Fase 3
+# run, 2026-11-13, bundle.js?version=20221107, 1,020,796 bytes): the
+# synthetic WING_BUNDLE above could not teach three shapes the real
+# target actually uses -- Angular routes carry no leading slash, the
+# hidden iframe is a compiled template attribute array (there is no
+# <iframe> tag anywhere in page HTML or bundle), and the ONLY message
+# plumbing in the bundle is lottie's worker-internal .onmessage (zero
+# window-level listeners). Each test below is a contract the field data
+# demanded; pre-fix the live run returned routes=0 and two phantom
+# postMessage sinks, which blocked the real chain and invented a fake one.
+
+WING_FIELD = """
+var ra=function(){function c(g){return window.Worker&&window.Blob&&Qc?(g=new Blob(["var _workerSelf = self; self.onmessage = ",g.toString()],{type:"text/javascript"}),g=jb.trustedResourceUrl(g),jb.dom.createWorker(g)):(d=g,n)}function a(){e||(e=c(function(g){h.postMessage({id:g.data.id,payload:q,status:"success"})}))}}();
+var assetProxy={};assetProxy.onmessage=function(g){h.postMessage({id:g.data.id,payload:g.data.payload,status:"success"})};
+mR.Ia=ep({type:mR,N:[["app-address-checker"]],Ca:10,Da:8,ra:()=>[["ngForm","ngForm"],[1,"container",3,"ngSwitch"],[4,"ngSwitchCase"],["name","hiddenFrame","width","0","height","0","border","0",2,"display","none"],[1,"heading"],[3,"addressInvalid"]]});
+function hR(a){var f=document.createElement("form"),g=jR(a,"street_number")+" "+jR(a,"route");f.method="POST";f.action="https://webto.salesforce.com/servlet/servlet.WebToLead?encoding=UTF-8&orgId=00D0b000000wXWJ";e?f.appendChild(kR("retURL",`https://delivery.wing.com/check?submitted=true`)):f.target="hiddenFrame";f.appendChild(kR("email",b));f.appendChild(kR("lead_source","Website Address Checker"));}
+var ROUTES=[{path:"check",component:AddressCheckerComponent},{path:"home",component:HomeComponent}];
+var loader={animationPath:"assets/lottie/drone.json"};
+"""
+
+
+def test_angular_path_route_normalized_to_leading_slash() -> None:
+    """Angular route config writes `path:"check"` with NO leading slash;
+    the route must land in the map as the public `/check` the composer
+    keys on. Field: the live wing bundles returned routes=0 pre-fix."""
+    tm = _extract('var R=[{path:"check",component:C}];')
+
+    assert tm.routes == ["/check"]
+    assert tm.route_gates["/check"] == {"public": True, "gate_markers": []}
+
+
+def test_angular_path_merges_with_literal_route() -> None:
+    """A leading-slash literal and a bare Angular path for the same route
+    are ONE route with merged gate markers, not two competing entries."""
+    tm = _extract('var r="/check"; var R=[{path:"check"}];')
+
+    assert tm.routes == ["/check"]
+
+
+def test_animation_path_is_not_a_route() -> None:
+    """`animationPath:"..."` is a lottie asset key, not a route -- the
+    word boundary plus the case-sensitive key must skip it."""
+    tm = _extract('var o={animationPath:"assets/lottie/drone.json"};')
+
+    assert tm.routes == []
+
+
+def test_worker_onmessage_is_not_a_page_sink() -> None:
+    """`self.onmessage=` inside a lottie worker Blob string and a worker
+    proxy's `.onmessage=` are worker-internal plumbing, not page-level
+    listeners a foreign origin could reach. Ground truth: the live wing
+    bundles have ZERO window-level listeners, yet the pre-fix extractor
+    recorded two sinks and composed a phantom message-forge chain."""
+    tm = _extract(
+        'g=new Blob(["var _workerSelf = self; self.onmessage = ",g.toString()]);'
+        "var p={};p.onmessage=function(e){r.postMessage(e.data);};"
+    )
+
+    assert "sink.postmessage_listener" not in _kinds(tm)
+
+
+def test_window_onmessage_assignment_is_a_sink() -> None:
+    """`window.onmessage = fn` is the assignment form of a page-level
+    listener -- the same open-sink class as addEventListener, gated by
+    the same origin-check window."""
+    tm = _extract("window.onmessage = function (e) { handle(e.data); };")
+
+    rows = [s for s in tm.sinks if s["kind"] == "sink.postmessage_listener"]
+    assert rows and rows[0]["detail"]["origin_checked"] is False
+
+
+def test_window_onmessage_with_origin_check_is_not_a_sink() -> None:
+    """The assignment form with an origin comparison is gated, exactly
+    like the addEventListener form."""
+    tm = _extract(
+        "window.onmessage = function (e) {"
+        ' if (e.origin === "https://ok.test") { safe(e.data); } };'
+    )
+
+    assert "sink.postmessage_listener" not in _kinds(tm)
+
+
+def test_template_attr_array_is_a_hidden_iframe() -> None:
+    """Angular compiles the hidden iframe to an attribute array, not a
+    tag: ["name","hiddenFrame","width","0",...,"display","none"]. Field:
+    delivery.wing.com has no <iframe> tag in page HTML or bundle, only
+    this array, so the tag extractor alone sees nothing."""
+    tm = _extract(
+        'ra:()=>[["ngForm","ngForm"],["name","hiddenFrame","width","0",'
+        '"height","0","border","0",2,"display","none"],[1,"heading"]];'
+    )
+
+    templated = [
+        s
+        for s in tm.sinks
+        if s["kind"] == "sink.iframe_hidden" and s["detail"]["via"] == "template-attrs"
+    ]
+    assert templated and templated[0]["detail"]["iframe_name"] == "hiddenFrame"
+
+
+def test_template_attr_array_links_to_form_target() -> None:
+    """The template-derived name joins the iframe name set, so
+    `f.target="hiddenFrame"` links the submit path INTO the hidden frame
+    even though no <iframe> tag ever appears."""
+    tm = _extract(
+        'ra:()=>[["name","hiddenFrame","width","0","height","0",'
+        '"border","0",2,"display","none"]];'
+        'var f=document.createElement("form");f.target="hiddenFrame";'
+    )
+
+    via_target = [
+        s
+        for s in tm.sinks
+        if s["kind"] == "sink.iframe_hidden" and s["detail"]["via"] == "form-target"
+    ]
+    assert via_target and via_target[0]["detail"]["iframe_name"] == "hiddenFrame"
+
+
+def test_visible_template_iframe_is_not_a_sink() -> None:
+    """A template attribute array with real dimensions is an embed, not a
+    hidden sink -- the same false-positive control as the tag form."""
+    tm = _extract('ra:()=>[["name","map","width","600","height","400"]];')
+
+    assert "sink.iframe_hidden" not in _kinds(tm)
+
+
+def test_wing_field_bundle_extracts_the_real_vector() -> None:
+    """The live delivery.wing.com bundle shape, verbatim: every primitive
+    the composer needs (public route, hidden iframe, PII post, form
+    link) with the phantom (worker .onmessage) and the asset-key route
+    absent."""
+    tm = _extract(WING_FIELD, page_host="delivery.wing.com")
+
+    kinds = _kinds(tm)
+    assert "/check" in tm.routes
+    assert tm.route_gates["/check"]["public"] is True
+    assert "sink.iframe_hidden" in kinds
+    assert "sink.post_external" in kinds
+    post = [s for s in tm.sinks if s["kind"] == "sink.post_external"][0]
+    assert post["detail"]["host"] == "webto.salesforce.com"
+    assert "email" in post["detail"]["pii_markers"]
+    iframe = [
+        s
+        for s in tm.sinks
+        if s["kind"] == "sink.iframe_hidden" and s["detail"]["via"] == "form-target"
+    ]
+    assert iframe and iframe[0]["detail"]["iframe_name"] == "hiddenFrame"
+    assert "app-address-checker" in tm.companions
+    # the phantom: no page-level listener exists in the field bundle
+    assert "sink.postmessage_listener" not in kinds
+    # the asset key never became a route
+    assert "assets/lottie/drone.json" not in tm.routes
+
+
+def test_wing_field_bundle_composes_clickjacking_not_message_forge() -> None:
+    """End contract: the field trust map plus framing absent composes the
+    clickjacking-pii chain (public route + hidden/PII sink) and NOT a
+    message-forge chain. The live Fase 3 run inverted both pre-fix."""
+    tm = _extract(WING_FIELD, page_host="delivery.wing.com")
+    chains = compose_chains(tm, [_framing_finding("framing.absent")])
+
+    families = {c["family"] for c in chains}
+    assert "chain.clickjacking-pii" in families
+    assert "chain.message-forge" not in families
+    click = [c for c in chains if c["family"] == "chain.clickjacking-pii"][0]
+    assert "/check" in click["routes"]
+    assert click["reproduced"] is False
+
+
+def test_run_field_bundle_composes_clickjacking_only(ctx: ModuleContext) -> None:
+    """Plugin level: the live bundle plus a frameaudit finding records the
+    clickjacking-pii chain and no message-forge chain -- the exact
+    inversion the live run showed before the fixes."""
+    ctx.evidence.record_finding(
+        Finding(
+            module="frameaudit",
+            target=PAGE,
+            severity="medium",
+            title="framing protection absent: page is frameable",
+            evidence={
+                "family": "framing.absent",
+                "xfo": "absent",
+                "frame_ancestors": "absent",
+            },
+        )
+    )
+    out, _ = _run(
+        ctx, pages={PAGE: (200, HTML_WITH_BUNDLE), BUNDLE_URL: (200, WING_FIELD)}
+    )
+
+    res = out["results"][0]
+    families = {c["family"] for c in res["chains"]}
+    assert "chain.clickjacking-pii" in families
+    assert "chain.message-forge" not in families
+    assert "/check" in res["trust_map"]["routes"]
+
+
 # ------------------------------------------------- plugin integration (2b)
 
 

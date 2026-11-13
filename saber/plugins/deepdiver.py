@@ -67,9 +67,30 @@ class Bundle:
 
 # sinks ---------------------------------------------------------------------
 _IFRAME_TAG = re.compile(r"<iframe\b[^>]*>", re.IGNORECASE)
+# Angular compiles templates to attribute arrays, not tags: the hidden
+# iframe of the wing vector is `["name","hiddenFrame","width","0",...,
+# "display","none"]` -- no <iframe> tag exists in page HTML or bundle.
+_TEMPLATE_IFRAME = re.compile(
+    r'\[\s*"name"\s*,\s*"(?P<name>[A-Za-z0-9_\-]{1,60})"\s*,'
+    r"(?P<attrs>[^\[\]]{0,300}?)\]"
+)
+# same hidden markers as the tag form, but comma-separated quoted pairs:
+# `"width","0"` / `"display","none"` (the `2` between them is an Angular
+# binding marker, not a value).
+_TEMPLATE_HIDDEN_ATTRS = re.compile(
+    r'"(?:width|height)"\s*,\s*"0"'
+    r'|"(?:display)"\s*,\s*"none"'
+    r'|"(?:visibility)"\s*,\s*"(?:none|hidden)"',
+    re.IGNORECASE,
+)
 _FORM_TARGET = re.compile(r"\.target\s*=\s*[\"']([A-Za-z0-9_\-]{1,60})[\"']")
+# page-level message listeners only. A generic `.onmessage=` catches the
+# worker-internal plumbing lottie bundles carry (`self.onmessage=` inside
+# a Blob string, a worker proxy's `e.onmessage=`) -- those receive from
+# their own worker, never from a foreign origin, so they are not sinks.
 _MESSAGE_LISTENER = re.compile(
-    r"addEventListener\s*\(\s*[\"']message[\"']|\.onmessage\s*=", re.IGNORECASE
+    r"addEventListener\s*\(\s*[\"']message[\"']" r"|\bwindow\s*\.\s*onmessage\s*=",
+    re.IGNORECASE,
 )
 # any comparison against <name>.origin, either side of the operator
 _ORIGIN_CHECK = re.compile(
@@ -104,6 +125,10 @@ _DYNAMIC_EXEC = re.compile(r"\beval\s*\(|\bnew\s+Function\s*\(")
 
 # routes/gates --------------------------------------------------------------
 _ROUTE_LITERAL = re.compile(r"[\"'](?P<r>/(?:[a-z0-9][a-z0-9_\-./]{0,80}))[\"']")
+# Angular route config writes the path value WITHOUT a leading slash
+# (`path:"check"`); the word boundary plus the case-sensitive key keep
+# asset keys like `animationPath:"..."` from matching.
+_ANGULAR_PATH = re.compile(r"\bpath\s*:\s*[\"']([a-z0-9][a-z0-9_\-/]{0,60})[\"']")
 _COMPANION = re.compile(r"[\"'](?P<c>app-[a-z0-9][a-z0-9\-]{1,40})[\"']")
 _GATE_TOKENS = re.compile(
     r"\b(login|logout|signin|sign-in|sign_in|authorize|authorise|requireauth"
@@ -219,6 +244,22 @@ def _collect_sinks(tm: TrustMap, body: str, tag: str, page_host: str) -> None:
                     {"iframe_name": name, "via": "iframe-tag"},
                 )
             )
+    # hidden 0x0 iframe as an Angular template attribute array (no tag);
+    # the name joins the same set so the form-target link still fires
+    for m in _TEMPLATE_IFRAME.finditer(body):
+        if not _TEMPLATE_HIDDEN_ATTRS.search(m.group("attrs")):
+            continue
+        name = m.group("name")
+        iframe_names.add(name)
+        tm.sinks.append(
+            _sref(
+                "sink.iframe_hidden",
+                body,
+                m.start(),
+                tag,
+                {"iframe_name": name, "via": "template-attrs"},
+            )
+        )
     # form.target pointing at a hidden iframe = the submit path INTO it
     for m in _FORM_TARGET.finditer(body):
         if m.group(1) in iframe_names:
@@ -301,6 +342,13 @@ def _collect_routes(tm: TrustMap, body: str, tag: str) -> None:
     gates: dict[str, set[str]] = {}
     for m in _ROUTE_LITERAL.finditer(body):
         route = m.group("r")
+        gates.setdefault(route, set())
+        window = body[max(0, m.start() - 400) : m.end() + 400]
+        gates[route].update(t.lower() for t in _GATE_TOKENS.findall(window))
+    # Angular `path:"check"` is the same route with the slash spelled
+    # implicitly; normalize so both spelllands merge into one entry.
+    for m in _ANGULAR_PATH.finditer(body):
+        route = "/" + m.group(1)
         gates.setdefault(route, set())
         window = body[max(0, m.start() - 400) : m.end() + 400]
         gates[route].update(t.lower() for t in _GATE_TOKENS.findall(window))
