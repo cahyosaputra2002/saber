@@ -170,8 +170,13 @@ DEFAULT_CONFIG = {
         # target; verdict dibaca dari header respons saja (body tak pernah
         # diperiksa/direkam). Meng-audit kelas clickjacking + intel referrer/
         # COOP/COEP/CORP/cookie-flags untuk riset kebocoran session-id.
+        # action_check (default off): muat halaman di browser CDP operator
+        # untuk mencatat aksi 1-klik security-relevant (Doktrin 3-Gate G2) --
+        # aktif hanya bila eksplisit diinginkan karena ia menambah page load.
         "frameaudit": {
             "timeout_sec": 15,
+            "action_check": False,
+            "cdp_port": 9223,
         },
         # wireless: read-only netsh WiFi site survey (Windows only).
         "wireless": {"timeout_sec": 25},
@@ -377,6 +382,11 @@ class GuardrailConfig:
     webverify_families: list = field(default_factory=list)  # kosong = semua family
     # --- frameaudit (framing/isolation header audit, 1 GET per target) ------
     frameaudit_timeout_sec: int = 15
+    # v2: the optional CDP action check (Doktrin 3-Gate gate 2). Off by
+    # default: it drives a live browser page load, so it stays an explicit
+    # opt-in. cdp_port targets the operator's dedicated test Chrome.
+    frameaudit_action_check: bool = False
+    frameaudit_cdp_port: int = 9223
     # --- wireless (read-only netsh site survey, Windows) -------------------
     wireless_timeout_sec: int = 25
     hydra_binary: str | None = None
@@ -902,6 +912,17 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         frameaudit_timeout_sec=int(
             frameaudit_mod.get(
                 "timeout_sec", DEFAULT_CONFIG["modules"]["frameaudit"]["timeout_sec"]
+            )
+        ),
+        frameaudit_action_check=bool(
+            frameaudit_mod.get(
+                "action_check",
+                DEFAULT_CONFIG["modules"]["frameaudit"]["action_check"],
+            )
+        ),
+        frameaudit_cdp_port=int(
+            frameaudit_mod.get(
+                "cdp_port", DEFAULT_CONFIG["modules"]["frameaudit"]["cdp_port"]
             )
         ),
         wireless_timeout_sec=int(

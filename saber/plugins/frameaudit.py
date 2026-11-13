@@ -34,6 +34,20 @@ recorded -- the same evidence discipline the CORS work uses:
   are recorded WITHOUT values. Cookie names and attribute spellings are
   configuration facts, not secrets; values never are.
 
+The header verdict alone has not been a reportable finding since the hunting
+doktrin landed (docs/DOKTRIN-HUNTING.md): a vendor that receives framing
+absence as "working as intended" closes the whole class unless the page also
+exposes a public 1-click security-relevant action -- exactly the verdict that
+closed the engagement's first clickjacking report. So this module also feeds
+the doktrin's gate 2 with a FACT, not an inference: the optional action check
+(RealCdpActionAssessor; off by default, inject one or set
+frameaudit_action_check) loads the page in the operator's dedicated test
+browser and records which 1-click action kinds the DOM exposes -- a POST form
+is a state change in one submit; forms carrying PII field types are recorded
+as kinds and field TYPES only. A field VALUE never leaves the page. The
+verdict rides the finding as `security_action`, the key triage's policy-class
+gate reads to separate reportable findings from research candidates.
+
 Every request goes through the injectable HttpProvider, so tests never touch
 the network, and the target passes the hard scope gate before the first
 request is made. --dry-run records the full intent (URL, method, header list)
@@ -42,7 +56,10 @@ without producing any traffic.
 
 from __future__ import annotations
 
-from typing import Any
+import json
+import time
+import urllib.request
+from typing import Any, Protocol
 
 from ..core.evidence import Finding
 from ..core.http import HttpProvider, HttpResponse, RealHttp
@@ -259,6 +276,226 @@ def _classify(resp: HttpResponse) -> tuple[dict[str, Any], dict[str, Any]]:
     return classification, intel
 
 
+# ---------- the optional action check (Doktrin 3-Gate gate 2) ----------
+
+
+class ActionAssessor(Protocol):
+    """Does the target page expose a security-relevant 1-click action?
+
+    The assessor is a FACT PROVIDER, never a judge: it records which form
+    kinds exist and which PII field types they hold. Downgrading a finding
+    on that verdict is triage's job, per the doktrin's
+    scanner -> candidates -> gate architecture."""
+
+    def assess(self, url: str) -> dict[str, Any]:
+        """Return {present, kinds, field_types, form_count, checked_via}.
+
+        `present` is True only when a state-changing 1-click action exists
+        (a POST form). Raise on failure; the plugin records the failure as
+        an unproven verdict instead of catching it here."""
+        ...
+
+
+# One DOM pass: forms are the 1-click actions (submit). A form is
+# security-relevant when it mutates state (method=POST) -- a GET form only
+# reaches the kinds list when it carries PII, and the clickjacking impact
+# needs the POST. Field VALUES are never read: kinds and field TYPES only,
+# so nothing sensitive leaves the page. Deliberately framework-free: it
+# must run against any page without assuming a SPA or a specific build.
+_ACTION_JS = """(function () {
+  var byType = {email: "email", tel: "tel", password: "password"};
+  var byName = [
+    [/e-?mail/i, "email"],
+    [/(phone|tel(ephone)?|mobile)/i, "tel"],
+    [/passw(or)?d/i, "password"],
+    [/(credit|card|cvv|cvc|pan)/i, "card"],
+    [/(ssn|social[- ]?security)/i, "ssn"],
+    [/passport/i, "passport"],
+    [/(birth|dob)/i, "dob"],
+    [/(addr|postal|zip)/i, "address"],
+    [/(user|login|account)/i, "username"]
+  ];
+  function tokens(el) {
+    var out = [];
+    var t = (el.type || "").toLowerCase();
+    if (byType[t]) { out.push(byType[t]); }
+    var label = (el.name || "") + " " + (el.id || "");
+    for (var i = 0; i < byName.length; i++) {
+      if (byName[i][0].test(label)) { out.push(byName[i][1]); }
+    }
+    return out;
+  }
+  var kinds = [], fields = [], hasPost = false;
+  var forms = document.forms;
+  for (var f = 0; f < forms.length; f++) {
+    var method = (forms[f].getAttribute("method") || "get").toLowerCase();
+    var els = forms[f].querySelectorAll("input,select,textarea");
+    var formFields = [];
+    for (var e = 0; e < els.length; e++) {
+      formFields = formFields.concat(tokens(els[e]));
+    }
+    var hasPii = formFields.length > 0;
+    if (method === "post") {
+      hasPost = true;
+      if (kinds.indexOf("form.post") < 0) { kinds.push("form.post"); }
+      if (hasPii && kinds.indexOf("form.post.pii") < 0) {
+        kinds.push("form.post.pii");
+      }
+    } else if (hasPii && kinds.indexOf("form.get.pii") < 0) {
+      kinds.push("form.get.pii");
+    }
+    for (var p = 0; p < formFields.length; p++) {
+      if (fields.indexOf(formFields[p]) < 0) { fields.push(formFields[p]); }
+    }
+  }
+  return JSON.stringify({
+    present: hasPost,
+    kinds: kinds.sort(),
+    field_types: fields.sort(),
+    form_count: forms.length
+  });
+})()"""
+
+
+class _RealCdpWire:
+    """Live Chrome DevTools Protocol session for the action check. A
+    deliberate self-contained copy of cdpcapture's transport rather than a
+    cross-plugin import: plugins here import only ..core, and this check
+    needs three commands, not cdpcapture's event stream."""
+
+    def __init__(self, port: int, timeout: float) -> None:
+        self.port = port
+        self.timeout = timeout
+        self._ws: Any = None
+        self._next_id = 1
+
+    def _connect(self) -> None:
+        if self._ws is not None:
+            return
+        try:
+            import websocket  # type: ignore[import-untyped]
+        except ImportError as exc:  # pragma: no cover - depends on env
+            raise RuntimeError(
+                "websocket-client is required for the frameaudit action"
+                " check: pip install websocket-client"
+            ) from exc
+        targets = json.load(
+            urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json", timeout=2)
+        )
+        pages = [t for t in targets if t.get("type") == "page"]
+        if not pages:
+            raise RuntimeError(f"no page target on CDP port {self.port}")
+        self._ws = websocket.create_connection(
+            pages[0]["webSocketDebuggerUrl"], timeout=self.timeout, suppress_origin=True
+        )
+
+    def command(
+        self, method: str, params: dict | None = None, timeout: float = 10.0
+    ) -> dict:
+        self._connect()
+        mid = self._next_id
+        self._next_id += 1
+        self._ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self._ws.settimeout(max(0.1, deadline - time.monotonic()))
+            try:
+                msg = json.loads(self._ws.recv())
+            except Exception:
+                continue
+            if msg.get("id") == mid:
+                if "error" in msg:
+                    raise RuntimeError(f"{method}: {msg['error']}")
+                return msg.get("result", {})
+        raise TimeoutError(f"CDP command timeout: {method}")
+
+
+class RealCdpActionAssessor:
+    """ActionAssessor over the operator's dedicated test Chrome.
+
+    The page load happens in the browser the operator already drives for
+    CDP capture (default port 9223), so no second browser is launched and
+    the only traffic added is one navigation the operator's own browsing
+    would have produced. `wire` is injectable for hermetic tests; the real
+    transport connects lazily on the first assess() and never at import
+    time."""
+
+    def __init__(
+        self,
+        port: int = 9223,
+        timeout: float = 10.0,
+        settle_sec: float = 1.5,
+        wire: Any = None,
+    ) -> None:
+        self.port = port
+        self.timeout = timeout
+        self.settle_sec = settle_sec
+        self._wire = wire
+
+    def assess(self, url: str) -> dict[str, Any]:
+        wire = (
+            self._wire
+            if self._wire is not None
+            else _RealCdpWire(self.port, self.timeout)
+        )
+        wire.command("Page.enable", timeout=self.timeout)
+        nav = wire.command("Page.navigate", {"url": url}, timeout=self.timeout)
+        if nav.get("errorText"):
+            raise RuntimeError(f"navigation failed for {url}: {nav['errorText']}")
+        # Wait for the load to finish before sampling the DOM: a
+        # half-rendered page hides the very forms the check exists to find.
+        deadline = time.monotonic() + self.timeout
+        while True:
+            state = (
+                wire.command(
+                    "Runtime.evaluate",
+                    {"expression": "document.readyState"},
+                    timeout=self.timeout,
+                ).get("result", {})
+            ).get("value", "")
+            if state == "complete":
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"page never reached load-complete: {url} (state={state})"
+                )
+            time.sleep(self.settle_sec)
+        if self.settle_sec:
+            time.sleep(self.settle_sec)  # let post-load scripts settle
+        resp = wire.command(
+            "Runtime.evaluate",
+            {"expression": _ACTION_JS, "returnByValue": True},
+            timeout=self.timeout,
+        )
+        if "exceptionDetails" in resp:
+            detail = resp["exceptionDetails"]
+            raise RuntimeError(
+                "action probe threw: "
+                + str(
+                    detail.get("exception", {}).get(
+                        "description", detail.get("text", "unknown error")
+                    )
+                )
+            )
+        value = (resp.get("result") or {}).get("value")
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError as exc:
+                raise RuntimeError(
+                    f"action probe returned no JSON verdict: {exc}"
+                ) from exc
+        if not isinstance(value, dict):
+            raise RuntimeError("action probe returned no JSON verdict")
+        return {
+            "present": bool(value.get("present")),
+            "kinds": sorted(str(k) for k in value.get("kinds") or []),
+            "field_types": sorted({str(t) for t in value.get("field_types") or []}),
+            "form_count": int(value.get("form_count") or 0),
+            "checked_via": "cdp",
+        }
+
+
 class FrameauditPlugin(SaberPlugin):
     name = "frameaudit"
     risk_level = "active"  # one plain GET per target is still target traffic
@@ -269,12 +506,19 @@ class FrameauditPlugin(SaberPlugin):
         self,
         timeout_sec: Any = _UNSET,
         http: HttpProvider | None = None,
+        assessor: ActionAssessor | None = None,
     ) -> None:
-        """`http` is injected so tests run without a network. `timeout_sec`
-        falls back to GuardrailConfig.frameaudit_timeout_sec unless set here."""
+        """`http` is injected so tests run without a network. `assessor`
+        injects the optional DOM action check (Doktrin 3-Gate gate 2 fact
+        provider); without an injection the check only runs when the
+        operator opts in through config.frameaudit_action_check, which
+        builds the real CDP assessor against the dedicated test Chrome.
+        `timeout_sec` falls back to GuardrailConfig.frameaudit_timeout_sec
+        unless set here."""
         self._explicit = timeout_sec is not self._UNSET
         self.timeout_sec = 15 if timeout_sec is self._UNSET else int(timeout_sec)
         self.http: HttpProvider = http if http is not None else RealHttp()
+        self._assessor = assessor
 
     # ---------- helpers ----------
 
@@ -304,17 +548,113 @@ class FrameauditPlugin(SaberPlugin):
             return target
         return f"https://{target}"
 
+    def _assessor_for(self, ctx: ModuleContext) -> ActionAssessor | None:
+        """Which assessor applies on this run, if any. Explicit injection
+        wins over config so a library user never touches a config file;
+        with neither the check stays off -- it is a browser page load."""
+        if self._assessor is not None:
+            return self._assessor
+        if ctx.config.frameaudit_action_check:
+            return RealCdpActionAssessor(port=ctx.config.frameaudit_cdp_port)
+        return None
+
+    def _assess(
+        self,
+        ctx: ModuleContext,
+        target: str,
+        url: str,
+        classification: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Gate-2 fact provider for a frameable or degraded page: does the
+        DOM expose a security-relevant 1-click action? Returns the verdict
+        to embed in the finding, or None when the check did not run. A
+        failed check is RECORDED as an unproven verdict and never raised:
+        the doktrin treats failure as unproven, never as 'no action'."""
+        if classification["framing"] not in ("frameable", "degraded"):
+            return None  # a protected page has no clickjacking primitive
+        assessor = self._assessor_for(ctx)
+        if assessor is None:
+            return None
+        try:
+            verdict = dict(assessor.assess(url))
+        except Exception as exc:
+            ctx.evidence.audit(
+                actor=self.name,
+                action="frameaudit.action_check",
+                target=target,
+                detail={"url": url, "checked_via": "failed", "error": str(exc)},
+            )
+            return {"present": False, "checked_via": "failed", "error": str(exc)}
+        verdict.setdefault("checked_via", "cdp")
+        ctx.evidence.audit(
+            actor=self.name,
+            action="frameaudit.action_check",
+            target=target,
+            detail={
+                "url": url,
+                "checked_via": verdict.get("checked_via"),
+                "present": verdict.get("present"),
+                "kinds": verdict.get("kinds"),
+                "requests": 1,
+            },
+        )
+        return verdict
+
+    @staticmethod
+    def _action_note(action: dict[str, Any]) -> str:
+        """The operator guidance that replaces the pre-check assumption
+        once the DOM has actually been examined."""
+        if action.get("checked_via") == "failed":
+            return (
+                "CDP action check failed, so the action is unproven; keep as"
+                " research material until the page can be assessed"
+                " (Doktrin 3-Gate G2)"
+            )
+        if action.get("present") is True:
+            kinds = ", ".join(action.get("kinds") or []) or "unknown"
+            return (
+                f"CDP action check: the page exposes a security-relevant"
+                f" 1-click action ({kinds}); framing absence makes it a"
+                f" demonstrable clickjacking primitive"
+            )
+        return (
+            "CDP action check: no security-relevant 1-click action found;"
+            " keep as research material, not a reportable finding"
+            " (Doktrin 3-Gate G2)"
+        )
+
     def _findings(
         self,
         ctx: ModuleContext,
         target: str,
         classification: dict[str, Any],
         intel: dict[str, Any],
+        action: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        """Severity drivers first, then the always-recorded intel row."""
+        """Severity drivers first, then the always-recorded intel row. When
+        the action check ran, its verdict rides the framing finding as
+        `security_action` -- the key triage's policy-class gate reads."""
         findings: list[dict[str, Any]] = []
         framing = classification["framing"]
         if framing == "frameable":
+            evidence: dict[str, Any] = {
+                "severity": "medium",
+                "title": "framing protection absent: page is frameable"
+                " (clickjacking candidate)",
+                "family": "framing.absent",
+                "xfo": classification["xfo"],
+                "frame_ancestors": classification["frame_ancestors"],
+                "note": (
+                    "severity assumes an authenticated state-changing page;"
+                    " confirm the page performs a sensitive action before"
+                    " reporting upstream (frameaudit_action_check or an"
+                    " injected assessor checks this automatically)"
+                ),
+                "summary": classification["summary"],
+            }
+            if action is not None:
+                evidence["security_action"] = action
+                evidence["note"] = self._action_note(action)
             findings.append(
                 self._record(
                     ctx,
@@ -322,23 +662,29 @@ class FrameauditPlugin(SaberPlugin):
                     "medium",
                     "framing protection absent: page is frameable"
                     " (clickjacking candidate)",
-                    {
-                        "severity": "medium",
-                        "title": "framing protection absent: page is frameable"
-                        " (clickjacking candidate)",
-                        "family": "framing.absent",
-                        "xfo": classification["xfo"],
-                        "frame_ancestors": classification["frame_ancestors"],
-                        "note": (
-                            "severity assumes an authenticated state-changing"
-                            " page; confirm the page performs a sensitive"
-                            " action before reporting upstream"
-                        ),
-                        "summary": classification["summary"],
-                    },
+                    evidence,
                 )
             )
         elif framing == "degraded":
+            evidence = {
+                "severity": "low",
+                "title": "framing protection degraded (legacy or permissive"
+                " frame-ancestors source list)",
+                "family": "framing.degraded",
+                "xfo": classification["xfo"],
+                "frame_ancestors": classification["frame_ancestors"],
+                "frame_ancestors_raw": intel.get("frame_ancestors_raw", ""),
+                "note": (
+                    "X-Frame-Options ALLOW-FROM is honored by no modern"
+                    " browser; a scheme source (https:) or wildcard in"
+                    " frame-ancestors lets any matching origin frame"
+                    " the page"
+                ),
+                "summary": classification["summary"],
+            }
+            if action is not None:
+                evidence["security_action"] = action
+                evidence["note"] = self._action_note(action)
             findings.append(
                 self._record(
                     ctx,
@@ -346,22 +692,7 @@ class FrameauditPlugin(SaberPlugin):
                     "low",
                     "framing protection degraded (legacy or permissive"
                     " frame-ancestors source list)",
-                    {
-                        "severity": "low",
-                        "title": "framing protection degraded (legacy or"
-                        " permissive frame-ancestors source list)",
-                        "family": "framing.degraded",
-                        "xfo": classification["xfo"],
-                        "frame_ancestors": classification["frame_ancestors"],
-                        "frame_ancestors_raw": intel.get("frame_ancestors_raw", ""),
-                        "note": (
-                            "X-Frame-Options ALLOW-FROM is honored by no modern"
-                            " browser; a scheme source (https:) or wildcard in"
-                            " frame-ancestors lets any matching origin frame"
-                            " the page"
-                        ),
-                        "summary": classification["summary"],
-                    },
+                    evidence,
                 )
             )
         if classification["referrer_policy"] == "unsafe-url":
@@ -432,6 +763,7 @@ class FrameauditPlugin(SaberPlugin):
                         "url": url,
                         "would_send": "GET",
                         "requests": 1,
+                        "action_check": self._assessor_for(ctx) is not None,
                         "inspects": _INSPECTED,
                         "note": "one plain GET; verdict from response headers"
                         " only; body never recorded",
@@ -497,7 +829,10 @@ class FrameauditPlugin(SaberPlugin):
                 continue
 
             classification, intel = _classify(resp)
-            findings = self._findings(ctx, target, classification, intel)
+            action = self._assess(ctx, target, url, classification)
+            findings = self._findings(ctx, target, classification, intel, action)
+            assessed = action is not None and action.get("checked_via") != "failed"
+            requests = 2 if assessed else 1
             ctx.evidence.audit(
                 actor=self.name,
                 action="frameaudit.done",
@@ -508,7 +843,7 @@ class FrameauditPlugin(SaberPlugin):
                     "status": resp.status,
                     "findings": len(findings),
                     "framing": classification["framing"],
-                    "requests": 1,
+                    "requests": requests,
                 },
             )
             results.append(
@@ -516,7 +851,7 @@ class FrameauditPlugin(SaberPlugin):
                     "target": target,
                     "findings": findings,
                     "classification": classification,
-                    "requests": 1,
+                    "requests": requests,
                 }
             )
         return {"module": self.name, "results": results}
