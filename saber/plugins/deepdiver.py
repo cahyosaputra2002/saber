@@ -537,6 +537,17 @@ def _host_of(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
 
 
+def _rect_js(selector: str) -> str:
+    """Viewport rect [x, y, w, h] of the first match of `selector`, or
+    null -- the coordinate source for trusted mouse clicks."""
+    return (
+        "(function(){var el=document.querySelector("
+        + json.dumps(selector)
+        + ");if(!el)return null;var r=el.getBoundingClientRect();"
+        "return [r.x,r.y,r.width,r.height];})()"
+    )
+
+
 class _RealCdpWire:
     """Live Chrome DevTools Protocol session for chain reproduction. A
     deliberate self-contained copy of the frameaudit/cdpcapture transport
@@ -618,6 +629,37 @@ class CdpReproducer:
         self.victim_js = dict(victim_js or {})
         self.victim_settle_sec = victim_settle_sec
 
+    @staticmethod
+    def _victim_clicks(resp: dict | None) -> list[tuple[str, float]]:
+        """The victim JS may RETURN a clicks contract to request TRUSTED
+        CDP mouse presses -- {"clicks": [selector...], "waits": [seconds
+        before each click...]} -- because synthetic dispatchEvent cannot
+        drive handlers that require trusted input (Google Places
+        selection, this-is-required checkboxes). Anything else is a
+        no-op, so a plain victim JS stays passive-safe."""
+        value = ((resp or {}).get("result") or {}).get("value")
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (ValueError, TypeError):
+                return []
+        if not isinstance(value, dict):
+            return []
+        raw = value.get("clicks") or []
+        waits = value.get("waits") or []
+        out: list[tuple[str, float]] = []
+        for i, sel in enumerate(raw):
+            if not isinstance(sel, str) or not sel:
+                continue
+            wait = 0.0
+            if i < len(waits):
+                try:
+                    wait = float(waits[i])
+                except (TypeError, ValueError):
+                    wait = 0.0
+            out.append((sel, max(0.0, wait)))
+        return out
+
     def reproduce(
         self,
         chain: dict[str, Any],
@@ -689,15 +731,48 @@ class CdpReproducer:
             if self.settle_sec:
                 time.sleep(self.settle_sec)  # let post-load scripts fire
             victim_step = False
+            victim_clicks = 0
             victim = self.victim_js.get(route)
             if victim:
                 # the consented simulated victim interaction: drives the flow
                 # a bare navigation cannot (submit-only-on-interaction sinks)
-                wire.command(
+                vresp = wire.command(
                     "Runtime.evaluate",
                     {"expression": victim, "returnByValue": True},
                     timeout=self.timeout,
                 )
+                for selector, wait in self._victim_clicks(vresp):
+                    if wait:
+                        time.sleep(wait)  # let the target render/interact
+                    rect = (
+                        wire.command(
+                            "Runtime.evaluate",
+                            {"expression": _rect_js(selector), "returnByValue": True},
+                            timeout=self.timeout,
+                        ).get("result", {})
+                    ).get("value")
+                    if not (isinstance(rect, (list, tuple)) and len(rect) >= 2):
+                        continue  # element not rendered: skip, never invent
+                    x = float(rect[0]) + (float(rect[2]) / 2 if len(rect) > 2 else 0)
+                    y = float(rect[1]) + (float(rect[3]) / 2 if len(rect) > 3 else 0)
+                    # TRUSTED input: synthetic dispatchEvent cannot select a
+                    # Google Places suggestion nor satisfy trusted-only
+                    # handlers -- Input.dispatchMouseEvent can (field truth,
+                    # delivery.wing.com/check 2026-11-13)
+                    for etype in ("mouseMoved", "mousePressed", "mouseReleased"):
+                        wire.command(
+                            "Input.dispatchMouseEvent",
+                            {
+                                "type": etype,
+                                "x": x,
+                                "y": y,
+                                "button": "left",
+                                "buttons": 1 if etype == "mousePressed" else 0,
+                                "clickCount": 1,
+                            },
+                            timeout=self.timeout,
+                        )
+                    victim_clicks += 1
                 if self.victim_settle_sec:
                     time.sleep(self.victim_settle_sec)  # let the flow fire
                 victim_step = True
@@ -748,6 +823,7 @@ class CdpReproducer:
             "resource_hits": resource_hits,
             "state_hits": state_hits,
             "victim_step": victim_step,
+            "victim_clicks": victim_clicks,
             "requests": 1,
         }
 

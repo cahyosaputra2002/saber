@@ -1518,6 +1518,217 @@ def test_victim_step_builds_from_config(ctx: ModuleContext) -> None:
     assert built.victim_js == {"/check": _VICTIM_JS}
 
 
+# -------------------------------------- reproducer trusted clicks (Fase 3 live)
+#
+# Field truth from the live reproduction on delivery.wing.com/check
+# (2026-11-13): the wing victim flow needs THREE trusted clicks, and
+# synthetic JS dispatchEvent cannot do any of them:
+#   1. click the first `.pac-item` -- Google Places Autocomplete only
+#      completes the selection on a trusted mouse press; a synthetic
+#      mousedown left input.value the raw text (no place_changed).
+#   2. click `#over18-input` -- the form REQUIRES the age checkbox
+#      ("This is required" validation blocks Search without it).
+#   3. click Search -- then serviceavability:check answers 200, the UI
+#      swaps to the waitlist state, and hR() submits the PII form into
+#      hiddenFrame (POST webto.salesforce.com, 200).
+# So the victim JS contract grew a return value: {clicks: [selector...],
+# waits: [seconds before each click...]} -- the reproducer resolves each
+# selector's viewport rect and dispatches Input.dispatchMouseEvent
+# (mouseMoved/mousePressed/mouseReleased). Requests stay 1 per chain:
+# trusted clicks are the same single reproduction navigation budget.
+
+
+class _TrustedClickFakeCdpWire(FakeCdpWire):
+    """Field-faithful fake: the victim JS returns the clicks contract, the
+    page reports viewport rects, and only a TRUSTED mouse press INSIDE the
+    submit button's rect fires the hR() form submit -- the exact wing
+    flow synthetic events could not drive."""
+
+    RECTS = {
+        ".pac-item": [572, 452, 288, 31],
+        "#over18-input": [664, 475, 40, 40],
+        "app-address-checker button[type=submit]": [888, 419, 100, 40],
+    }
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.dispatched: list[tuple[str, float, float]] = []
+        self.click_result: Any = {
+            "clicks": [
+                ".pac-item",
+                "#over18-input",
+                "app-address-checker button[type=submit]",
+            ],
+            "waits": [0.0, 0.0, 0.0],
+        }
+
+    def command(
+        self, method: str, params: dict | None = None, timeout: float = 10.0
+    ) -> dict:
+        p = dict(params or {})
+        if method == "Runtime.evaluate":
+            expr = p.get("expression", "")
+            if _VICTIM_JS in expr:
+                self.commands.append((method, p))
+                return {"result": {"value": self.click_result}}
+            if "getBoundingClientRect" in expr:
+                self.commands.append((method, p))
+                for sel, rect in self.RECTS.items():
+                    if json.dumps(sel) in expr:
+                        return {"result": {"value": rect}}
+                return {"result": {}}
+        if method == "Input.dispatchMouseEvent":
+            self.commands.append((method, p))
+            self.dispatched.append(
+                (str(p.get("type")), float(p.get("x", 0)), float(p.get("y", 0)))
+            )
+            if p.get("type") == "mousePressed" and self._in_submit(
+                float(p.get("x", 0)), float(p.get("y", 0))
+            ):
+                self.sink_calls = list(self.sink_calls) + [
+                    {
+                        "method": "FORM",
+                        "url": f"https://{_SINK_HOST}/servlet/servlet.WebToLead",
+                    }
+                ]
+            return {}
+        return super().command(method, params, timeout)
+
+    @classmethod
+    def _in_submit(cls, x: float, y: float) -> bool:
+        rx, ry, rw, rh = cls.RECTS["app-address-checker button[type=submit]"]
+        return rx <= x <= rx + rw and ry <= y <= ry + rh
+
+
+def _wire_presses(wire: _TrustedClickFakeCdpWire) -> list[tuple[float, float]]:
+    return [(x, y) for _, x, y in wire.dispatched if _ == "mousePressed"]
+
+
+def test_victim_trusted_clicks_fire_the_sink() -> None:
+    """The wing flow end to end in the hermetic mirror: three trusted
+    presses at the element rect centers, only the submit one fires the
+    hR() form submit, and the verdict reports the victim clicks."""
+    wire = _TrustedClickFakeCdpWire()
+
+    verdict, _ = _reproduce(
+        _clickjacking_chain(), wire, victim_js={"/check": _VICTIM_JS}
+    )
+
+    assert verdict["reproduced"] is True
+    assert verdict["sink_calls"][0]["method"] == "FORM"
+    assert verdict["victim_step"] is True
+    assert verdict["victim_clicks"] == 3
+    types = [t for t, _, _ in wire.dispatched]
+    assert types == ["mouseMoved", "mousePressed", "mouseReleased"] * 3
+    # trusted presses land at rect centers, in flow order
+    assert _wire_presses(wire) == [
+        (716.0, 467.5),  # .pac-item
+        (684.0, 495.0),  # #over18-input
+        (938.0, 439.0),  # Search
+    ]
+
+
+def test_victim_clicks_wait_before_each_click(monkeypatch) -> None:
+    """The wait list is a delay BEFORE its click -- predictions must
+    render before the place can be selected."""
+    from saber.plugins import deepdiver as _dd
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(_dd.time, "sleep", lambda s: sleeps.append(float(s)))
+    wire = _TrustedClickFakeCdpWire()
+    wire.click_result = {
+        "clicks": [".pac-item", "app-address-checker button[type=submit]"],
+        "waits": [2.0, 0.5],
+    }
+
+    _reproduce(
+        _clickjacking_chain(),
+        wire,
+        victim_settle_sec=0.0,
+        victim_js={"/check": _VICTIM_JS},
+    )
+
+    assert sleeps[:2] == [2.0, 0.5]
+
+
+def test_victim_clicks_skip_unrendered_element() -> None:
+    """A selector with no rect (element not rendered) is skipped, never
+    invented -- the remaining clicks still run."""
+    wire = _TrustedClickFakeCdpWire()
+    wire.click_result = {
+        "clicks": [
+            ".pac-item",
+            "#nope-never-rendered",
+            "app-address-checker button[type=submit]",
+        ],
+        "waits": [0.0, 0.0, 0.0],
+    }
+
+    verdict, _ = _reproduce(
+        _clickjacking_chain(), wire, victim_js={"/check": _VICTIM_JS}
+    )
+
+    assert verdict["reproduced"] is True
+    assert verdict["victim_clicks"] == 2
+    assert len(_wire_presses(wire)) == 2
+
+
+def test_victim_clicks_accept_json_string_return() -> None:
+    """returnByValue delivers the contract as JSON text in some wires --
+    a string that parses to the clicks map must work the same."""
+    wire = _TrustedClickFakeCdpWire()
+    wire.click_result = json.dumps(
+        {"clicks": ["app-address-checker button[type=submit]"], "waits": [0.0]}
+    )
+
+    verdict, _ = _reproduce(
+        _clickjacking_chain(), wire, victim_js={"/check": _VICTIM_JS}
+    )
+
+    assert verdict["reproduced"] is True
+    assert verdict["victim_clicks"] == 1
+
+
+def test_victim_legacy_js_without_clicks_contract() -> None:
+    """A victim JS that returns plain text (the pre-clicks contract) fires
+    NO trusted input at all -- the audit contract stays passive."""
+    wire = _TrustedClickFakeCdpWire()
+    wire.click_result = "ok"
+
+    verdict, w = _reproduce(_clickjacking_chain(), wire)
+
+    assert verdict["reproduced"] is False
+    assert wire.dispatched == []
+    assert not any(m == "Input.dispatchMouseEvent" for m, _ in w.commands)
+
+
+def test_victim_trusted_clicks_still_bills_one_navigation(
+    ctx: ModuleContext,
+) -> None:
+    """Trusted clicks ride the same single reproduction navigation: the
+    audit must still read 1 request per chain (2 collection GETs + 1
+    reproduction), and the reproduction audit notes the victim step."""
+    _plant_framing(ctx)
+    wire = _TrustedClickFakeCdpWire()
+    plugin = DeepdiverPlugin(
+        http=FakeHttp(pages=_wing_pages()),
+        reproducer=CdpReproducer(
+            wire=wire,
+            settle_sec=0.0,
+            victim_settle_sec=0.0,
+            victim_js={"/check": _VICTIM_JS},
+        ),
+    )
+
+    out = plugin.run([PAGE], ctx)
+
+    res = out["results"][0]
+    chain = next(c for c in res["chains"] if c["family"] == "chain.clickjacking-pii")
+    assert chain["reproduced"] is True
+    assert res["requests"] == 3  # 2 collection GETs + 1 reproduction navigation
+    assert "deepdiver.reproduction" in _audit_actions(ctx)
+
+
 # ------------------------------------------------- end-to-end (2e)
 #
 # The synthetic rehearsal of the Fase 3 hunt: one run moves the whole
