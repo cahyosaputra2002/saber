@@ -1702,6 +1702,31 @@ def test_victim_legacy_js_without_clicks_contract() -> None:
     assert not any(m == "Input.dispatchMouseEvent" for m, _ in w.commands)
 
 
+def test_victim_step_brings_page_to_front() -> None:
+    """A crafted victim interaction needs a FOREGROUND page: in a
+    background tab document.hasFocus() is false, input.focus() is a
+    no-op, and the wing autocomplete raises no predictions (field truth
+    2026-11-13: pac-count 0 -> 5 after Page.bringToFront). The command
+    is issued only when a victim step runs -- a bare passive navigation
+    never steals focus."""
+    bare = _TrustedClickFakeCdpWire()
+    _reproduce(_clickjacking_chain(), bare, victim_js={"/check": _VICTIM_JS})
+
+    methods = [m for m, _ in bare.commands]
+    assert "Page.bringToFront" in methods
+    front_i = methods.index("Page.bringToFront")
+    victim_i = next(
+        i
+        for i, (m, p) in enumerate(bare.commands)
+        if m == "Runtime.evaluate" and _VICTIM_JS in p.get("expression", "")
+    )
+    assert front_i < victim_i
+
+    quiet = _TrustedClickFakeCdpWire()
+    _reproduce(_clickjacking_chain(), quiet)
+    assert "Page.bringToFront" not in [m for m, _ in quiet.commands]
+
+
 def test_victim_js_dict_form_waits_before_evaluation(monkeypatch) -> None:
     """Dict form {"settle": N, "js": ...}: the bootstrap settle sleeps
     BEFORE the victim JS is evaluated -- a too-early evaluation types

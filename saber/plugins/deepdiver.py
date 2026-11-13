@@ -755,6 +755,11 @@ class CdpReproducer:
                     # widget bootstrap: typing into a not-yet-live input
                     # raises no predictions and the place click finds nothing
                     time.sleep(victim_settle)
+                # a crafted interaction needs a FOREGROUND page: in a
+                # background tab input.focus() is a no-op and interactive
+                # widgets (the wing autocomplete) never activate (field
+                # truth 2026-11-13: pac-count 0 -> 5 after bringToFront)
+                wire.command("Page.bringToFront", timeout=self.timeout)
                 # the consented simulated victim interaction: drives the flow
                 # a bare navigation cannot (submit-only-on-interaction sinks)
                 vresp = wire.command(
