@@ -22,7 +22,12 @@ import pytest
 from saber.core import EvidenceStore, ModuleContext, Scope, ScopeGate
 from saber.core.config import GuardrailConfig
 from saber.core.http import HttpResponse
-from saber.plugins.deepdiver import DeepdiverPlugin
+from saber.plugins.deepdiver import (
+    Bundle,
+    DeepdiverPlugin,
+    TrustMap,
+    extract_trust_map,
+)
 
 BASE = "http://in-scope.test"
 PAGE = f"{BASE}/"
@@ -353,3 +358,310 @@ def test_timeout_defaults_to_config(ctx: ModuleContext) -> None:
     )
     explicit.run([PAGE], ctx2)
     assert explicit.timeout_sec == 9  # explicit wins over config
+
+
+# ---------------------------------------- static trust-map extraction (2b)
+#
+# Zero requests, pure text extraction over collected bundles. The contracts
+# mirror the winning research from Issue 585135317: a hidden 0x0 iframe that
+# is the submit TARGET of a form builder, a POST to a third-party host with
+# PII fields beside it, an open postMessage listener, route literals with a
+# public-vs-gated verdict, and UPPER_SNAKE state transitions.
+
+_SHA = "a" * 64
+
+
+def _extract(body: str, page_host: str = "in-scope.test") -> TrustMap:
+    return extract_trust_map(
+        Bundle(
+            url=f"{BASE}/b.js",
+            status=200,
+            sha256=_SHA,
+            size=len(body),
+            body=body,
+        ),
+        page_host,
+    )
+
+
+def _kinds(tm: TrustMap) -> set[str]:
+    return {s["kind"] for s in tm.sinks}
+
+
+# ------------------------------------------------------------ sinks: iframe
+
+
+def test_sink_iframe_hidden_iframe_tag() -> None:
+    """A 0x0/display:none iframe written into the page is the hidden sink."""
+    tm = _extract(
+        'document.write(\'<iframe name="hiddenFrame"'
+        ' style="display:none;width:0;height:0"></iframe>\');'
+    )
+
+    assert "sink.iframe_hidden" in _kinds(tm)
+    row = [s for s in tm.sinks if s["kind"] == "sink.iframe_hidden"][0]
+    assert row["detail"]["iframe_name"] == "hiddenFrame"
+    assert row["detail"]["via"] == "iframe-tag"
+    assert row["line"] >= 1
+    assert row["snippet"]
+
+
+def test_sink_iframe_hidden_form_target_links_the_submit() -> None:
+    """`f.target = "hiddenFrame"` is the submit path INTO the hidden frame:
+    the sink with the form-target side of the relationship."""
+    tm = _extract(
+        'document.write(\'<iframe name="hiddenFrame"'
+        ' style="display:none;width:0;height:0"></iframe>\');'
+        'var f = document.createElement("form"); f.target = "hiddenFrame";'
+    )
+
+    via_target = [
+        s
+        for s in tm.sinks
+        if s["kind"] == "sink.iframe_hidden" and s["detail"]["via"] == "form-target"
+    ]
+    assert via_target
+    assert via_target[0]["detail"]["iframe_name"] == "hiddenFrame"
+
+
+def test_visible_iframe_is_not_a_sink() -> None:
+    """A visible iframe is an embed, not a hidden sink."""
+    tm = _extract("document.write('<iframe name=\"widget\"></iframe>');")
+
+    assert "sink.iframe_hidden" not in _kinds(tm)
+
+
+# --------------------------------------------------- sinks: postMessage
+
+
+def test_postmessage_listener_without_origin_check_is_a_sink() -> None:
+    """A message listener that never compares e.origin accepts any origin --
+    the CONSENT_UPDATE defect shape."""
+    tm = _extract(
+        'window.addEventListener("message", function (e) {'
+        ' if (e.data && e.data.action === "CONSENT_UPDATE")'
+        ' { gtag("consent", "update"); } });'
+    )
+
+    assert "sink.postmessage_listener" in _kinds(tm)
+    row = [s for s in tm.sinks if s["kind"] == "sink.postmessage_listener"][0]
+    assert row["detail"]["origin_checked"] is False
+
+
+def test_postmessage_listener_with_origin_check_is_not_a_sink() -> None:
+    """A listener that compares e.origin is gated -- not an open sink."""
+    tm = _extract(
+        'window.addEventListener("message", function (e) {'
+        ' if (e.origin === "https://widget.test") { handle(e.data); } });'
+    )
+
+    assert "sink.postmessage_listener" not in _kinds(tm)
+
+
+# --------------------------------------------------- sinks: external POST
+
+
+def test_post_external_xhr_to_third_party_host() -> None:
+    """A POST to a literal third-party URL is the exfil sink; PII field
+    markers near it are recorded as detail, never values."""
+    tm = _extract(
+        "var x = new XMLHttpRequest();"
+        ' x.open("POST", "https://webto.salesforce.com/servlet/servlet.WebToLead");'
+        ' x.send("email=" + e + "&address=" + a);'
+    )
+
+    assert "sink.post_external" in _kinds(tm)
+    row = [s for s in tm.sinks if s["kind"] == "sink.post_external"][0]
+    assert row["detail"]["host"] == "webto.salesforce.com"
+    assert row["detail"]["method"] == "POST"
+    assert row["detail"]["external"] is True
+    assert "email" in row["detail"]["pii_markers"]
+
+
+def test_post_external_same_host_is_not_external() -> None:
+    """A POST to the page's own host is app traffic, not a third-party sink."""
+    tm = _extract(
+        "var x = new XMLHttpRequest();"
+        ' x.open("POST", "https://in-scope.test/api/lead");'
+    )
+
+    assert "sink.post_external" not in _kinds(tm)
+
+
+def test_post_external_fetch_form_action_also_detected() -> None:
+    """fetch(method:POST) and <form action=https...> are the same sink class."""
+    tm = _extract('fetch("https://collector.example.test/ingest", {method: "POST"});')
+    tm2 = _extract(
+        'var f = document.createElement("form");'
+        ' f.action = "https://collector.example.test/submit";'
+    )
+
+    assert "sink.post_external" in _kinds(tm)
+    assert "sink.post_external" in _kinds(tm2)
+
+
+# --------------------------------------------------- sinks: dynamic exec
+
+
+def test_dynamic_exec_is_recorded() -> None:
+    """eval/new Function are recorded as research intel only."""
+    tm = _extract('var z = eval("(1)"); var g = new Function("return 1");')
+
+    assert "sink.dynamic_exec" in _kinds(tm)
+
+
+# ----------------------------------------------------------- routes/gates
+
+
+def test_routes_and_public_gate_classification() -> None:
+    """A route literal with no gate marker nearby is public -- the /check
+    class that made the wing vector exploitable without any account."""
+    tm = _extract('var r = "/check"; loadWidget(r);')
+
+    assert tm.routes == ["/check"]
+    assert tm.route_gates["/check"] == {"public": True, "gate_markers": []}
+
+
+def test_route_with_gate_markers_is_not_public() -> None:
+    """A route near login/auth markers is gated: the composer must not chain
+    it into a victim-reachable flow."""
+    tm = _extract(
+        'var r = "/dashboard"; if (!isAuthenticated) { location.href = "/login"; }'
+    )
+
+    assert tm.routes == ["/dashboard", "/login"]
+    assert tm.route_gates["/dashboard"]["public"] is False
+    assert "login" in " ".join(tm.route_gates["/dashboard"]["gate_markers"]).lower()
+
+
+def test_companion_app_markers_collected() -> None:
+    """`app-<name>` literals are the route companions (app-address-checker)."""
+    tm = _extract('var W = "app-address-checker", r = "/check";')
+
+    assert "app-address-checker" in tm.companions
+
+
+# ------------------------------------------------------------ state machine
+
+
+def test_state_machine_transitions_extracted() -> None:
+    """UPPER_SNAKE->UPPER_SNAKE maps and switch-returns are transitions."""
+    tm = _extract(
+        "function gR(s) { return {"
+        ' "ENTER_ADDRESS": "IN_PROGRESS",'
+        ' "IN_PROGRESS": "NO_SERVICE",'
+        ' "NO_SERVICE": "CONTACT_FORM_SUBMITTED"'
+        " }[s]; }"
+    )
+
+    pairs = {(t["from"], t["to"]) for t in tm.state_machines}
+    assert ("ENTER_ADDRESS", "IN_PROGRESS") in pairs
+    assert ("NO_SERVICE", "CONTACT_FORM_SUBMITTED") in pairs
+
+
+# ------------------------------------------------- regression: wing vector
+
+
+WING_BUNDLE = """
+var FRAME = "hiddenFrame";
+document.write('<iframe name="hiddenFrame" style="display:none;width:0;height:0"></iframe>');
+function gR(s) {
+  return {"ENTER_ADDRESS": "IN_PROGRESS", "IN_PROGRESS": "NO_SERVICE",
+          "NO_SERVICE": "CONTACT_FORM_SUBMITTED"}[s];
+}
+function hR(addr) {
+  var f = document.createElement("form");
+  f.target = "hiddenFrame";
+  f.method = "POST";
+  f.action = "https://webto.salesforce.com/servlet/servlet.WebToLead";
+  f.appendChild(field("email", addr.email));
+  f.appendChild(field("address", addr.street));
+  return f;
+}
+window.addEventListener("message", function (e) {
+  if (e.data && e.data.action === "CONSENT_UPDATE") { gtag("consent", "update"); }
+});
+var ROUTE_CHECK = "/check";
+var WIDGET = "app-address-checker";
+"""
+
+
+def test_wing_bundle_regression() -> None:
+    """The literal shape of the Issue 585135317 research, reproduced from a
+    synthetic bundle: every primitive the composer needs must be present."""
+    tm = _extract(WING_BUNDLE, page_host="delivery.wing.com")
+
+    kinds = _kinds(tm)
+    assert "sink.iframe_hidden" in kinds
+    assert "sink.post_external" in kinds
+    assert "sink.postmessage_listener" in kinds
+
+    post = [s for s in tm.sinks if s["kind"] == "sink.post_external"][0]
+    assert post["detail"]["host"] == "webto.salesforce.com"
+    assert "email" in post["detail"]["pii_markers"]
+
+    iframe = [
+        s
+        for s in tm.sinks
+        if s["kind"] == "sink.iframe_hidden" and s["detail"]["via"] == "form-target"
+    ]
+    assert iframe and iframe[0]["detail"]["iframe_name"] == "hiddenFrame"
+
+    assert "/check" in tm.routes
+    assert "app-address-checker" in tm.companions
+    assert tm.route_gates["/check"]["public"] is True
+
+    pairs = {(t["from"], t["to"]) for t in tm.state_machines}
+    assert ("ENTER_ADDRESS", "IN_PROGRESS") in pairs
+    assert ("NO_SERVICE", "CONTACT_FORM_SUBMITTED") in pairs
+
+
+def test_plain_bundle_produces_empty_trust_map() -> None:
+    """No markers, no map -- the extractor must stay quiet on innocuous
+    bundles (false positives have real cost under the doktrin)."""
+    tm = _extract('console.log("hi"); var a = 1; var b = a + 2;')
+
+    assert tm.routes == []
+    assert tm.sinks == []
+    assert tm.state_machines == []
+    assert tm.companions == []
+    assert tm.route_gates == {}
+
+
+def test_trust_map_to_dict_is_json_serializable() -> None:
+    tm = _extract(WING_BUNDLE, page_host="delivery.wing.com")
+    blob = json.dumps(tm.to_dict(), sort_keys=True, default=str)
+    assert json.loads(blob)["routes"] is not None
+
+
+# ------------------------------------------------- plugin integration (2b)
+
+
+def test_run_embeds_trust_map_and_records_sink_findings(ctx: ModuleContext) -> None:
+    """Extraction adds ZERO requests (the page+bundle GETs are already
+    billed in 2a) and every sink becomes a pointer-only intel finding."""
+    out, http = _run(
+        ctx,
+        pages={PAGE: (200, HTML_WITH_BUNDLE), BUNDLE_URL: (200, WING_BUNDLE)},
+    )
+
+    res = out["results"][0]
+    assert http.gets == [PAGE, BUNDLE_URL]
+    assert res["requests"] == 2  # collection only -- extraction is free
+    tm = res["trust_map"]
+    assert "/check" in tm["routes"]
+    assert tm["route_gates"]["/check"]["public"] is True
+    assert tm["sinks"]
+    assert {s["kind"] for s in tm["sinks"]} >= {
+        "sink.iframe_hidden",
+        "sink.post_external",
+        "sink.postmessage_listener",
+    }
+
+    rows = ctx.evidence.findings_for(PAGE)
+    sink_rows = [r for r in rows if r["evidence"].get("family") == "trustmap.sink"]
+    assert sink_rows
+    assert all(r["severity"] == "info" for r in sink_rows)
+    assert all(r["module"] == "deepdiver" for r in sink_rows)
+    # provenance: every sink points back at the bundle digest
+    assert all("bundle" in r["evidence"] for r in sink_rows)

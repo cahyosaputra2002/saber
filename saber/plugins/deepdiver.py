@@ -25,7 +25,8 @@ report, and the collector has no opinion on that.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -48,6 +49,296 @@ class Bundle:
     sha256: str
     size: int
     body: str
+
+
+# ---------- static trust-map extraction (Fase 2b; zero requests) ----------
+#
+# Reads minified bundle text WITHOUT a JS parser (no dependency, no AST
+# assumption): structural regexes over the whole body. Every match records
+# a PROOF POINTER -- kind, bundle digest, offset, line, a short snippet --
+# never surrounding values. The shapes mirror the Issue 585135317 research
+# (`<iframe name=hiddenFrame display:none>` + `f.target="hiddenFrame"`,
+# `f.action="https://webto.salesforce.com/..."` with PII fields beside it,
+# an open `message` listener, route literals with a public-vs-gated verdict,
+# UPPER_SNAKE state transitions).
+
+# sinks ---------------------------------------------------------------------
+_IFRAME_TAG = re.compile(r"<iframe\b[^>]*>", re.IGNORECASE)
+_FORM_TARGET = re.compile(r"\.target\s*=\s*[\"']([A-Za-z0-9_\-]{1,60})[\"']")
+_MESSAGE_LISTENER = re.compile(
+    r"addEventListener\s*\(\s*[\"']message[\"']|\.onmessage\s*=", re.IGNORECASE
+)
+# any comparison against <name>.origin, either side of the operator
+_ORIGIN_CHECK = re.compile(
+    r"[A-Za-z_$][\w$]*\.origin\s*(?:!==?|===?)\s*\S"
+    r"|\S\s*(?:!==?|===?)\s*[A-Za-z_$][\w$]*\.origin"
+)
+# external POST/submit targets: (url group, optional method group)
+_POST_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\.open\s*\(\s*[\"'](?P<m>post|put|patch|delete)[\"']\s*,"
+        r"\s*[\"'](?P<u>[^\"']{1,250})[\"']",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"fetch\s*\(\s*[\"'](?P<u>[^\"']{1,250})[\"']\s*,"
+        r"\s*\{[^{}]{0,300}?method\s*:\s*[\"'](?P<m>post|put|patch|delete)[\"']",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\.method\s*=\s*[\"'](?P<m>post|put|patch|delete)[\"'][^;]{0,300}?"
+        r"\.action\s*=\s*[\"'](?P<u>https?://[^\"']{1,250})[\"']",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\.action\s*=\s*[\"'](?P<u>https?://[^\"']{1,250})[\"']"),
+)
+_PII_MARKERS = re.compile(
+    r"email|address|first_?name|last_?name|phone|postal|\bdob\b|ssn"
+    r"|orgid|webtolead|lead_source",
+    re.IGNORECASE,
+)
+_DYNAMIC_EXEC = re.compile(r"\beval\s*\(|\bnew\s+Function\s*\(")
+
+# routes/gates --------------------------------------------------------------
+_ROUTE_LITERAL = re.compile(r"[\"'](?P<r>/(?:[a-z0-9][a-z0-9_\-./]{0,80}))[\"']")
+_COMPANION = re.compile(r"[\"'](?P<c>app-[a-z0-9][a-z0-9\-]{1,40})[\"']")
+_GATE_TOKENS = re.compile(
+    r"\b(login|logout|signin|sign-in|sign_in|authorize|authorise|requireauth"
+    r"|isauthenticated|unauthenticated|unauthorized|unauthorised|forbidden)\b",
+    re.IGNORECASE,
+)
+
+# states --------------------------------------------------------------------
+_TRANSITION_MAP = re.compile(
+    r"[\"'](?P<f>[A-Z][A-Z0-9_]{2,29})[\"']\s*:\s*[\"'](?P<t>[A-Z][A-Z0-9_]{2,29})[\"']"
+)
+_TRANSITION_CASE = re.compile(
+    r"case\s+[\"'](?P<f>[A-Z][A-Z0-9_]{2,29})[\"']\s*:\s*return\s+"
+    r"[\"'](?P<t>[A-Z][A-Z0-9_]{2,29})[\"']"
+)
+
+# sanity cap: a pathologically noisy bundle must not flood the trust map
+_MAX_SINKS_PER_BUNDLE = 96
+
+
+def _line(body: str, offset: int) -> int:
+    return body.count("\n", 0, offset) + 1
+
+
+def _sref(
+    kind: str, body: str, offset: int, bundle_tag: str, detail: dict[str, Any]
+) -> dict[str, Any]:
+    """A sink/reference record: kind + proof pointer, never values."""
+    snippet = re.sub(r"\s+", " ", body[max(0, offset - 24) : offset + 60])[:84]
+    return {
+        "kind": kind,
+        "bundle": bundle_tag,
+        "offset": offset,
+        "line": _line(body, offset),
+        "snippet": snippet,
+        "detail": detail,
+    }
+
+
+def _tag_attr(tag: str, name: str) -> str | None:
+    m = re.search(rf"\b{name}\s*=\s*[\"']([^\"']{{0,120}})[\"']", tag, re.IGNORECASE)
+    return m.group(1) if m else None
+
+
+@dataclass
+class TrustMap:
+    """The static trust picture of one target, merged across its bundles.
+
+    Intel, not findings: routes/gates/sinks are building blocks the chain
+    composer (Fase 2c) combines with framing evidence; the 3-Gate evaluation
+    decides what becomes a report."""
+
+    routes: list[str] = field(default_factory=list)
+    companions: list[str] = field(default_factory=list)
+    route_gates: dict[str, dict] = field(default_factory=dict)
+    state_machines: list[dict] = field(default_factory=list)
+    sinks: list[dict] = field(default_factory=list)
+
+    def merge(self, other: "TrustMap") -> None:
+        """Fold another target-origin map (multiple bundles) into this one."""
+        for r in other.routes:
+            if r not in self.routes:
+                self.routes.append(r)
+        for c in other.companions:
+            if c not in self.companions:
+                self.companions.append(c)
+        for route, gate in other.route_gates.items():
+            if route not in self.route_gates:
+                self.route_gates[route] = dict(gate)
+            else:
+                mine = self.route_gates[route]
+                mine["gate_markers"] = sorted(
+                    set(mine["gate_markers"]) | set(gate["gate_markers"])
+                )
+                mine["public"] = mine["public"] and gate["public"]
+        seen = {(t["from"], t["to"], t.get("via")) for t in self.state_machines}
+        for t in other.state_machines:
+            key = (t["from"], t["to"], t.get("via"))
+            if key not in seen:
+                seen.add(key)
+                self.state_machines.append(t)
+        self.sinks.extend(other.sinks)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "routes": list(self.routes),
+            "companions": list(self.companions),
+            "route_gates": {k: dict(v) for k, v in self.route_gates.items()},
+            "state_machines": list(self.state_machines),
+            "sinks": list(self.sinks),
+        }
+
+
+def _collect_sinks(tm: TrustMap, body: str, tag: str, page_host: str) -> None:
+    """Hidden iframes, open message listeners, external POSTs, dynamic exec.
+
+    Each family is matched independently so a noisy family cannot mask
+    another; everything stays a pointer (no field values are captured)."""
+    # hidden 0x0 iframe written into the page
+    iframe_names: set[str] = set()
+    for m in _IFRAME_TAG.finditer(body):
+        html_tag = m.group(0)
+        name = _tag_attr(html_tag, "name")
+        style = _tag_attr(html_tag, "style") or html_tag
+        if name and _HIDDEN_MARKERS_SEARCH(style):
+            iframe_names.add(name)
+            tm.sinks.append(
+                _sref(
+                    "sink.iframe_hidden",
+                    body,
+                    m.start(),
+                    tag,
+                    {"iframe_name": name, "via": "iframe-tag"},
+                )
+            )
+    # form.target pointing at a hidden iframe = the submit path INTO it
+    for m in _FORM_TARGET.finditer(body):
+        if m.group(1) in iframe_names:
+            tm.sinks.append(
+                _sref(
+                    "sink.iframe_hidden",
+                    body,
+                    m.start(),
+                    tag,
+                    {"iframe_name": m.group(1), "via": "form-target"},
+                )
+            )
+    # open postMessage listener: never compares event.origin
+    for m in _MESSAGE_LISTENER.finditer(body):
+        window = body[max(0, m.start() - 200) : m.end() + 600]
+        if not _ORIGIN_CHECK.search(window):
+            tm.sinks.append(
+                _sref(
+                    "sink.postmessage_listener",
+                    body,
+                    m.start(),
+                    tag,
+                    {"origin_checked": False, "listener": m.group(0)[:60]},
+                )
+            )
+    # external POST/submit targets
+    found: dict[str, tuple[int, str]] = {}
+    for rx in _POST_PATTERNS:
+        for m in rx.finditer(body):
+            url = m.group("u")
+            method = (m.groupdict().get("m") or "").upper() or "FORM"
+            prev = found.get(url)
+            if prev is None or method == "POST":
+                found[url] = (m.start(), method)
+    for url, (offset, method) in found.items():
+        host = urlsplit(url).hostname or ""
+        if not host or host.lower() == (page_host or "").lower():
+            continue  # same-host POST is app traffic, not a third-party sink
+        window = body[max(0, offset - 300) : offset + 300]
+        pii = sorted({p.lower() for p in _PII_MARKERS.findall(window)})
+        tm.sinks.append(
+            _sref(
+                "sink.post_external",
+                body,
+                offset,
+                tag,
+                {
+                    "url": url,
+                    "host": host,
+                    "method": method,
+                    "external": True,
+                    "pii_markers": pii,
+                },
+            )
+        )
+    # dynamic exec (research intel only)
+    for m in _DYNAMIC_EXEC.finditer(body):
+        call = "new Function" if "Function" in m.group(0) else "eval"
+        tm.sinks.append(
+            _sref("sink.dynamic_exec", body, m.start(), tag, {"call": call})
+        )
+    del tm.sinks[_MAX_SINKS_PER_BUNDLE:]
+
+
+def _HIDDEN_MARKERS_SEARCH(style: str) -> bool:
+    return bool(
+        re.search(
+            r"display\s*:\s*none|visibility\s*:\s*hidden"
+            r"|width\s*:\s*0|height\s*:\s*0",
+            style,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _collect_routes(tm: TrustMap, body: str, tag: str) -> None:
+    """Route literals, their app-<name> companions, and a public-vs-gated
+    verdict from gate markers in a window around every occurrence."""
+    del tag  # route records carry no per-bundle provenance (write once)
+    gates: dict[str, set[str]] = {}
+    for m in _ROUTE_LITERAL.finditer(body):
+        route = m.group("r")
+        gates.setdefault(route, set())
+        window = body[max(0, m.start() - 400) : m.end() + 400]
+        gates[route].update(t.lower() for t in _GATE_TOKENS.findall(window))
+    for route, markers in gates.items():
+        if route not in tm.routes:
+            tm.routes.append(route)
+        tm.route_gates[route] = {
+            "public": not markers,
+            "gate_markers": sorted(markers),
+        }
+    for m in _COMPANION.finditer(body):
+        name = m.group("c")
+        if name not in tm.companions:
+            tm.companions.append(name)
+
+
+def _collect_states(tm: TrustMap, body: str, tag: str) -> None:
+    """UPPER_SNAKE->UPPER_SNAKE maps and switch-returns are transitions."""
+    for pattern, via in ((_TRANSITION_MAP, "map"), (_TRANSITION_CASE, "case")):
+        for m in pattern.finditer(body):
+            row = {
+                "from": m.group("f"),
+                "to": m.group("t"),
+                "via": via,
+                "bundle": tag,
+                "line": _line(body, m.start()),
+            }
+            tm.state_machines.append(row)
+
+
+def extract_trust_map(bundle: Bundle, page_host: str) -> TrustMap:
+    """Build the static trust map of one bundle. Pure text analysis: zero
+    requests, zero execution. `page_host` (the page origin the bundle was
+    served from) is what separates third-party sinks from app traffic."""
+    body = bundle.body or ""
+    tm = TrustMap()
+    tag = bundle.sha256[:8]
+    _collect_sinks(tm, body, tag, page_host)
+    _collect_routes(tm, body, tag)
+    _collect_states(tm, body, tag)
+    return tm
 
 
 class _ScriptCollector(HTMLParser):
@@ -247,6 +538,21 @@ class DeepdiverPlugin(SaberPlugin):
                     },
                 )
             )
+        # Fase 2b: static extraction over collected bodies -- zero requests.
+        page_host = urlsplit(base).hostname or ""
+        trust_map = TrustMap()
+        for bundle in bundles:
+            trust_map.merge(extract_trust_map(bundle, page_host))
+        for sink in trust_map.sinks:
+            findings.append(
+                self._record(
+                    ctx,
+                    target,
+                    "info",
+                    f"trustmap {sink['kind']}",
+                    {"family": "trustmap.sink", **sink},
+                )
+            )
         requests = 1 + len(bundles)
         ctx.evidence.audit(
             actor=self.name,
@@ -257,7 +563,11 @@ class DeepdiverPlugin(SaberPlugin):
                 "status": resp.status,
                 "scripts": len(collector.srcs),
                 "bundles": len(bundles),
+                "routes": len(trust_map.routes),
+                "sinks": len(trust_map.sinks),
+                "transitions": len(trust_map.state_machines),
                 "requests": requests,
+                "note": "extraction adds no requests beyond collection",
             },
         )
         return {
@@ -275,6 +585,7 @@ class DeepdiverPlugin(SaberPlugin):
             ],
             "bundle_errors": bundle_errors,
             "findings": findings,
+            "trust_map": trust_map.to_dict(),
             "requests": requests,
         }
 
