@@ -1814,6 +1814,82 @@ def test_victim_trusted_clicks_still_bills_one_navigation(
     assert "deepdiver.reproduction" in _audit_actions(ctx)
 
 
+def test_victim_key_space_dispatches_trusted_key() -> None:
+    """KEY_SPACE contract verb: a React/Framer checkbox commits only on a
+    TRUSTED Space keydown (mouse clicks and synthetic dispatchEvent are
+    ignored -- Pelajaran #183). The verb must send Input.dispatchKeyEvent
+    keyDown+keyUp (code Space) instead of a mouse press, and the verdict
+    must count it separately from mouse clicks."""
+    wire = _TrustedClickFakeCdpWire()
+    wire.click_result = {
+        "clicks": ["KEY_SPACE", "app-address-checker button[type=submit]"],
+        "waits": [0.0, 0.0],
+    }
+
+    verdict, _ = _reproduce(
+        _clickjacking_chain(), wire, victim_js={"/check": _VICTIM_JS}
+    )
+
+    keys = [(m, p) for m, p in wire.commands if m == "Input.dispatchKeyEvent"]
+    assert [p.get("type") for _, p in keys] == ["keyDown", "keyUp"]
+    assert all(p.get("code") == "Space" for _, p in keys)
+    assert keys[0][1].get("key") == " "
+    assert keys[0][1].get("windowsVirtualKeyCode") == 32
+    assert verdict["victim_step"] is True
+    assert verdict["victim_keys"] == 1
+    assert verdict["victim_clicks"] == 1
+    assert verdict["reproduced"] is True
+
+
+def test_victim_key_space_with_target_focuses_then_presses() -> None:
+    """KEY_SPACE@<selector>: focus the element first (which also blurs the
+    address input, closing the Places dropdown that would otherwise cover
+    the checkbox), THEN press Space. No rect lookup / mouse press for the
+    key entry -- focus is what routes the key."""
+    wire = _TrustedClickFakeCdpWire()
+    wire.click_result = {
+        "clicks": ["KEY_SPACE@#over18-input"],
+        "waits": [0.0],
+    }
+
+    verdict, _ = _reproduce(
+        _clickjacking_chain(), wire, victim_js={"/check": _VICTIM_JS}
+    )
+
+    focus_idx = next(
+        i
+        for i, (m, p) in enumerate(wire.commands)
+        if m == "Runtime.evaluate" and "over18-input" in p.get("expression", "")
+    )
+    key_idx = next(
+        i for i, (m, _p) in enumerate(wire.commands) if m == "Input.dispatchKeyEvent"
+    )
+    assert focus_idx < key_idx
+    assert "focus" in wire.commands[focus_idx][1]["expression"]
+    assert not any(m == "Input.dispatchMouseEvent" for m, _p in wire.commands)
+    assert verdict["victim_keys"] == 1
+    assert verdict["victim_clicks"] == 0
+
+
+def test_victim_unknown_key_verb_is_skipped_never_invented() -> None:
+    """An unmapped KEY_* verb is skipped like an unrendered selector: the
+    reproducer never invents a key it was not given a contract for."""
+    wire = _TrustedClickFakeCdpWire()
+    wire.click_result = {
+        "clicks": ["KEY_TAB", "app-address-checker button[type=submit]"],
+        "waits": [0.0, 0.0],
+    }
+
+    verdict, _ = _reproduce(
+        _clickjacking_chain(), wire, victim_js={"/check": _VICTIM_JS}
+    )
+
+    assert not any(m == "Input.dispatchKeyEvent" for m, _p in wire.commands)
+    assert verdict["victim_keys"] == 0
+    assert verdict["victim_clicks"] == 1
+    assert verdict["reproduced"] is True
+
+
 # ------------------------------------------------- end-to-end (2e)
 #
 # The synthetic rehearsal of the Fase 3 hunt: one run moves the whole

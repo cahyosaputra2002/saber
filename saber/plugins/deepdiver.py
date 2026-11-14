@@ -548,6 +548,39 @@ def _rect_js(selector: str) -> str:
     )
 
 
+# Trusted KEYBOARD verbs for the victim step. React/Framer checkboxes commit
+# only on a TRUSTED Space keydown -- mouse presses and synthetic
+# dispatchEvent are ignored (field truth 2026-11-13, Pelajaran #183). Only
+# verbs listed here are ever dispatched; an unmapped KEY_* is skipped rather
+# than invented.
+_VICTIM_KEY_VERBS: dict[str, tuple[str, str, int]] = {
+    "KEY_SPACE": (" ", "Space", 32),
+}
+
+
+def _split_key_verb(entry: str) -> tuple[str, str]:
+    """Split one clicks-contract entry into (verb, target).
+
+    `KEY_SPACE` presses into whatever holds focus; `KEY_SPACE@<selector>`
+    focuses the element first (focusing also blurs other inputs, which is
+    what closes the wing Places dropdown). A plain selector returns no verb.
+    """
+    if not entry.startswith("KEY_"):
+        return "", ""
+    verb, _, target = entry.partition("@")
+    return verb, target
+
+
+def _focus_js(selector: str) -> str:
+    """Focus the first match of `selector`: the coordinate-free way to route
+    a trusted key press to an element."""
+    return (
+        "(function(){var el=document.querySelector("
+        + json.dumps(selector)
+        + ");if(!el)return false;el.focus();return true;})()"
+    )
+
+
 class _RealCdpWire:
     """Live Chrome DevTools Protocol session for chain reproduction. A
     deliberate self-contained copy of the frameaudit/cdpcapture transport
@@ -649,10 +682,12 @@ class CdpReproducer:
     @staticmethod
     def _victim_clicks(resp: dict | None) -> list[tuple[str, float]]:
         """The victim JS may RETURN a clicks contract to request TRUSTED
-        CDP mouse presses -- {"clicks": [selector...], "waits": [seconds
-        before each click...]} -- because synthetic dispatchEvent cannot
-        drive handlers that require trusted input (Google Places
-        selection, this-is-required checkboxes). Anything else is a
+        CDP input -- {"clicks": [...], "waits": [seconds before each...]} --
+        because synthetic dispatchEvent cannot drive handlers that require
+        trusted input (Google Places selection, this-is-required
+        checkboxes). Entries are either a selector (trusted mouse press),
+        `KEY_SPACE` (trusted key press into the focused element) or
+        `KEY_SPACE@<selector>` (focus, then press). Anything else is a
         no-op, so a plain victim JS stays passive-safe."""
         value = ((resp or {}).get("result") or {}).get("value")
         if isinstance(value, str):
@@ -749,6 +784,7 @@ class CdpReproducer:
                 time.sleep(self.settle_sec)  # let post-load scripts fire
             victim_step = False
             victim_clicks = 0
+            victim_keys = 0
             victim, victim_settle = self._victim_entry(route)
             if victim:
                 if victim_settle:
@@ -770,6 +806,41 @@ class CdpReproducer:
                 for selector, wait in self._victim_clicks(vresp):
                     if wait:
                         time.sleep(wait)  # let the target render/interact
+                    verb, target = _split_key_verb(selector)
+                    if verb:
+                        key_press = _VICTIM_KEY_VERBS.get(verb)
+                        if key_press is None:
+                            continue  # unmapped verb: skip, never invent
+                        if target:
+                            # focus routes the key; it also blurs the
+                            # autocomplete input, closing the dropdown that
+                            # would otherwise cover the checkbox
+                            wire.command(
+                                "Runtime.evaluate",
+                                {
+                                    "expression": _focus_js(target),
+                                    "returnByValue": True,
+                                },
+                                timeout=self.timeout,
+                            )
+                        key, code, vk = key_press
+                        # TRUSTED keyboard input: React/Framer checkboxes
+                        # ignore mouse presses and synthetic events, only a
+                        # real Space keydown commits (field truth, 2026-11-13)
+                        for etype in ("keyDown", "keyUp"):
+                            wire.command(
+                                "Input.dispatchKeyEvent",
+                                {
+                                    "type": etype,
+                                    "key": key,
+                                    "code": code,
+                                    "windowsVirtualKeyCode": vk,
+                                    "nativeVirtualKeyCode": vk,
+                                },
+                                timeout=self.timeout,
+                            )
+                        victim_keys += 1
+                        continue
                     rect = (
                         wire.command(
                             "Runtime.evaluate",
@@ -850,6 +921,7 @@ class CdpReproducer:
             "state_hits": state_hits,
             "victim_step": victim_step,
             "victim_clicks": victim_clicks,
+            "victim_keys": victim_keys,
             "requests": 1,
         }
 
