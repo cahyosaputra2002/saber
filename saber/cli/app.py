@@ -56,6 +56,7 @@ _MODULES = [
     "saber.plugins.deepdiver",
     "saber.plugins.wireless",
     "saber.plugins.accesscontrol",
+    "saber.plugins.programheader",
     "saber.plugins.sessionrpc",
     "saber.plugins.cdpcapture",
 ]

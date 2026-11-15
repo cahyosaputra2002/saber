@@ -82,6 +82,22 @@ DEFAULT_CONFIG = {
                 "/api/admin/users",
             ],
         },
+        # --- program compliance (identity header, pacing, hard budget) ------
+        # Bug-bounty programs require a researcher-identity header on EVERY
+        # request (name differs per program: X-HackerOne-Research,
+        # X-Bug-Bounty, X-HackerOne-Researcher + a stated User-Agent).
+        # header_value holds a handle, not a secret; header_value_env names a
+        # shell variable and WINS when set, so the handle can stay out of git.
+        # Empty name = module refuses to send (fail-closed).
+        "programheader": {
+            "header_name": "",
+            "header_value": "",
+            "header_value_env": "SABER_PROGRAM_IDENTITY",
+            "user_agent": "saber/1.0 (+authorized-testing)",
+            "delay_sec": 1.0,
+            "max_requests": 50,
+            "timeout_sec": 20,
+        },
         # --- tool integrations ------------------------------------------------
         # Every tool plugin resolves its binary as:
         #   binary arg -> <TOOL>_BINARY env -> ./tools/<bundled> -> PATH.
@@ -332,6 +348,14 @@ class GuardrailConfig:
             "/api/admin/users",
         ]
     )
+    # --- program compliance (programheader) --------------------------------
+    programheader_header_name: str = ""
+    programheader_header_value: str = ""
+    programheader_header_value_env: str = "SABER_PROGRAM_IDENTITY"
+    programheader_user_agent: str = "saber/1.0 (+authorized-testing)"
+    programheader_delay_sec: float = 1.0
+    programheader_max_requests: int = 50
+    programheader_timeout_sec: int = 20
     llm_timeout_sec: int = 60
     llm_max_tokens: int = 2048
     exploit_specs: list = field(default_factory=list)
@@ -547,6 +571,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     triage_mod = mods.get("triage") or {}
     notify_mod = mods.get("notify") or {}
     accesscontrol_mod = mods.get("accesscontrol") or {}
+    programheader_mod = mods.get("programheader") or {}
     exploit_mod = mods.get("exploit") or {}
     nmap_mod = mods.get("nmap") or {}
     nikto_mod = mods.get("nikto") or {}
@@ -692,6 +717,48 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         accesscontrol_admin_paths=list(
             accesscontrol_mod.get(
                 "admin_paths", DEFAULT_CONFIG["modules"]["accesscontrol"]["admin_paths"]
+            )
+        ),
+        programheader_header_name=str(
+            programheader_mod.get(
+                "header_name",
+                DEFAULT_CONFIG["modules"]["programheader"]["header_name"],
+            )
+        ),
+        programheader_header_value=str(
+            programheader_mod.get(
+                "header_value",
+                DEFAULT_CONFIG["modules"]["programheader"]["header_value"],
+            )
+        ),
+        programheader_header_value_env=str(
+            programheader_mod.get(
+                "header_value_env",
+                DEFAULT_CONFIG["modules"]["programheader"]["header_value_env"],
+            )
+        ),
+        programheader_user_agent=str(
+            programheader_mod.get(
+                "user_agent",
+                DEFAULT_CONFIG["modules"]["programheader"]["user_agent"],
+            )
+        ),
+        programheader_delay_sec=float(
+            programheader_mod.get(
+                "delay_sec",
+                DEFAULT_CONFIG["modules"]["programheader"]["delay_sec"],
+            )
+        ),
+        programheader_max_requests=int(
+            programheader_mod.get(
+                "max_requests",
+                DEFAULT_CONFIG["modules"]["programheader"]["max_requests"],
+            )
+        ),
+        programheader_timeout_sec=int(
+            programheader_mod.get(
+                "timeout_sec",
+                DEFAULT_CONFIG["modules"]["programheader"]["timeout_sec"],
             )
         ),
         msfrpc_host=str(

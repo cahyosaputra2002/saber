@@ -142,6 +142,7 @@ target, dan perintah laporan — evidence/secret tidak pernah masuk chat.
 | `hashcrack` | active | Identifikasi + crack hash offline (md5/sha1/sha2/ntlm), ZIP, bridge hashcat GPU opsional | wordlist (config) |
 | `webverify` | active | PoC non-destruktif: SQLi (error/boolean/time), XSS refleksi, CMDi, LFI, open redirect | URL dgn placeholder `PAYLOAD` |
 | `accesscontrol` | active | Broken access control & IDOR: fetch resource tanpa session, tamper referensi objek (id±1/uuid swap), probe admin path dgn kontrol soft-404 | URL penuh + env `SABER_SESSION_COOKIE` |
+| `programheader` | active | Kepatuhan program: header identitas wajib di setiap request (fail-closed), pacing, hard budget, capture request+response sebagai bukti | header program + env `SABER_PROGRAM_IDENTITY` |
 | `wireless` | passive | Survei WiFi read-only netsh (interface, jaringan sekitar, profil) | Windows (netsh) |
 | `capture` | active | Rekam pcap per target (tshark) + sha256 chain of custody | `tshark` + Npcap + admin |
 | `mimikatz` | exploit | Post-ex: ekstrak kredensial LSASS (direct atau via session MSF) | `mimikatz.exe` (manual) |
@@ -581,6 +582,54 @@ modules:
     session_cookie_env: SABER_SESSION_COOKIE
     max_requests: 60
     tamper_neighbors: 2
+    timeout_sec: 20
+```
+
+### `programheader`
+
+Active: program-compliant GET runner. Saber's other guardrails protect the
+TARGET; this module protects the ENGAGEMENT. Use it for bug-bounty programs
+and any authorized test that imposes rules a request can break without
+damaging anything.
+
+Three rules, each fail-closed:
+
+- **Identity header is mandatory.** Every request carries
+  `programheader_header_name` (the name differs per program:
+  `X-HackerOne-Research`, `X-Bug-Bounty`, `X-HackerOne-Researcher`, ...).
+  A configured-but-empty value **refuses the whole run** (`refused` in the
+  result, audit `programheader.refused`) instead of sending bare traffic.
+  The value may live in `header_value` or in the env var named by
+  `header_value_env` (default `SABER_PROGRAM_IDENTITY`); the env var wins,
+  so a handle never has to be committed to git.
+- **Pacing + hard budget.** `programheader_delay_sec` sleeps between
+  requests (never before the first). `programheader_max_requests` is a
+  ceiling checked BEFORE each request, so it can never be exceeded by one;
+  hitting it raises `BudgetExhausted` and stops the run (audit
+  `programheader.budget_exhausted`).
+- **Evidence gate.** Each row stores the captured exchange — request method,
+  URL, whether the identity header rode along, and the response status,
+  redirect target, body length, plus a whitelisted header slice
+  (`x-cache`, `server`, `location`, ...). No narrative-only findings.
+
+Redirects are **not** followed: the 3xx and its `Location` are evidence, and
+following it would silently touch a second URL. Non-https targets and empty
+targets are refused before any request.
+
+```bash
+SABER_PROGRAM_IDENTITY=cahyosaputra2002 \
+  python -m saber scan example.com --modules programheader --dry-run
+```
+
+```yaml
+modules:
+  programheader:
+    header_name: X-HackerOne-Research
+    header_value: ""                 # kosongkan; pakai env var di bawah
+    header_value_env: SABER_PROGRAM_IDENTITY
+    user_agent: "saber/1.0 (+authorized-testing)"
+    delay_sec: 1.0                   # jeda antar request
+    max_requests: 50                 # plafon keras per run
     timeout_sec: 20
 ```
 

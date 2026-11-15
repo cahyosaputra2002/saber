@@ -84,6 +84,22 @@ modules:
       - /api/v1/admin
       - /api/admin/users
 
+  # --- Kepatuhan program (bug bounty / authorized test) --------------------
+  # Guardrail lain melindungi TARGET; blok ini melindungi ENGAGEMENT.
+  # Header identitas WAJIB di setiap request (nama beda per program:
+  # X-HackerOne-Research, X-Bug-Bounty, X-HackerOne-Researcher, ...).
+  # header_name kosong = modul MENOLAK jalan (fail-closed), bukan kirim
+  # trafik tanpa identitas. Nilai handle taruh di env var (menang atas
+  # header_value) supaya tidak pernah masuk git.
+  programheader:
+    header_name: ""                  # wajib diisi; kosong = refused
+    header_value: ""                 # opsional (handle, bukan secret)
+    header_value_env: SABER_PROGRAM_IDENTITY
+    user_agent: "saber/1.0 (+authorized-testing)"
+    delay_sec: 1.0                   # jeda antar request
+    max_requests: 50                 # plafon keras per run (BudgetExhausted)
+    timeout_sec: 20
+
   # --- Exploit (phase 3) -------------------------------------------------
   # Drives msfrpcd running in WSL2. WSL2 forwards 127.0.0.1 to Windows
   # automatically, so the default below needs no editing on the Windows side.
