@@ -100,6 +100,23 @@ modules:
     max_requests: 50                 # plafon keras per run (BudgetExhausted)
     timeout_sec: 20
 
+  # --- IDOR dua akun milik operator (crossaccount) -------------------------
+  # Uji otorisasi objek TANPA menebak ID: akun A membaca objeknya sendiri,
+  # lalu akun B meminta URL yang sama. Hanya NAMA env var di sini — nilai
+  # credential tidak boleh masuk file. control_url wajib: endpoint yang
+  # memantulkan identitas pemanggil (mis. GET /v1/me), dipakai untuk
+  # MEMBUKTIKAN kedua sesi sebelum ada verdict, sehingga token kedaluwarsa
+  # tidak pernah terbaca sebagai "otorisasi aman". Header identitas program
+  # diambil dari blok programheader di atas (satu tempat konfigurasi).
+  crossaccount:
+    account_a_env: SABER_ACCOUNT_A_AUTH
+    account_b_env: SABER_ACCOUNT_B_AUTH
+    control_url: ""                  # wajib diisi; kosong = refused
+    delay_sec: 1.0
+    max_requests: 40                 # plafon keras (BudgetExhausted)
+    timeout_sec: 20
+    check_unauthenticated: true      # anonim 200 + objek sama = critical
+
   # --- Exploit (phase 3) -------------------------------------------------
   # Drives msfrpcd running in WSL2. WSL2 forwards 127.0.0.1 to Windows
   # automatically, so the default below needs no editing on the Windows side.

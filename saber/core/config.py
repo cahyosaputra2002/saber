@@ -98,6 +98,23 @@ DEFAULT_CONFIG = {
             "max_requests": 50,
             "timeout_sec": 20,
         },
+        # --- two-account authorization testing (crossaccount) ------------------
+        # Horizontal-IDOR test with two accounts the operator owns: account A
+        # reads its own object, account B asks for the same URL. No enumeration.
+        # Only env var NAMES are configured here — a credential value in yaml
+        # would be a secret in a file.
+        # control_url must echo the caller's identity (e.g. GET /v1/me): it is
+        # how both sessions get PROVEN before any verdict, so an expired token
+        # can never masquerade as "authorization works". Empty = refuse.
+        "crossaccount": {
+            "account_a_env": "SABER_ACCOUNT_A_AUTH",
+            "account_b_env": "SABER_ACCOUNT_B_AUTH",
+            "control_url": "",
+            "delay_sec": 1.0,
+            "max_requests": 40,
+            "timeout_sec": 20,
+            "check_unauthenticated": True,
+        },
         # --- tool integrations ------------------------------------------------
         # Every tool plugin resolves its binary as:
         #   binary arg -> <TOOL>_BINARY env -> ./tools/<bundled> -> PATH.
@@ -356,6 +373,15 @@ class GuardrailConfig:
     programheader_delay_sec: float = 1.0
     programheader_max_requests: int = 50
     programheader_timeout_sec: int = 20
+    # --- two-account authorization testing (crossaccount) ------------------
+    # Only env var NAMES live here; the credential itself never touches yaml.
+    crossaccount_account_a_env: str = "SABER_ACCOUNT_A_AUTH"
+    crossaccount_account_b_env: str = "SABER_ACCOUNT_B_AUTH"
+    crossaccount_control_url: str = ""
+    crossaccount_delay_sec: float = 1.0
+    crossaccount_max_requests: int = 40
+    crossaccount_timeout_sec: int = 20
+    crossaccount_check_unauthenticated: bool = True
     llm_timeout_sec: int = 60
     llm_max_tokens: int = 2048
     exploit_specs: list = field(default_factory=list)
@@ -572,6 +598,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     notify_mod = mods.get("notify") or {}
     accesscontrol_mod = mods.get("accesscontrol") or {}
     programheader_mod = mods.get("programheader") or {}
+    crossaccount_mod = mods.get("crossaccount") or {}
     exploit_mod = mods.get("exploit") or {}
     nmap_mod = mods.get("nmap") or {}
     nikto_mod = mods.get("nikto") or {}
@@ -759,6 +786,48 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
             programheader_mod.get(
                 "timeout_sec",
                 DEFAULT_CONFIG["modules"]["programheader"]["timeout_sec"],
+            )
+        ),
+        crossaccount_account_a_env=str(
+            crossaccount_mod.get(
+                "account_a_env",
+                DEFAULT_CONFIG["modules"]["crossaccount"]["account_a_env"],
+            )
+        ),
+        crossaccount_account_b_env=str(
+            crossaccount_mod.get(
+                "account_b_env",
+                DEFAULT_CONFIG["modules"]["crossaccount"]["account_b_env"],
+            )
+        ),
+        crossaccount_control_url=str(
+            crossaccount_mod.get(
+                "control_url",
+                DEFAULT_CONFIG["modules"]["crossaccount"]["control_url"],
+            )
+        ),
+        crossaccount_delay_sec=float(
+            crossaccount_mod.get(
+                "delay_sec",
+                DEFAULT_CONFIG["modules"]["crossaccount"]["delay_sec"],
+            )
+        ),
+        crossaccount_max_requests=int(
+            crossaccount_mod.get(
+                "max_requests",
+                DEFAULT_CONFIG["modules"]["crossaccount"]["max_requests"],
+            )
+        ),
+        crossaccount_timeout_sec=int(
+            crossaccount_mod.get(
+                "timeout_sec",
+                DEFAULT_CONFIG["modules"]["crossaccount"]["timeout_sec"],
+            )
+        ),
+        crossaccount_check_unauthenticated=bool(
+            crossaccount_mod.get(
+                "check_unauthenticated",
+                DEFAULT_CONFIG["modules"]["crossaccount"]["check_unauthenticated"],
             )
         ),
         msfrpc_host=str(

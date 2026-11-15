@@ -143,6 +143,7 @@ target, dan perintah laporan — evidence/secret tidak pernah masuk chat.
 | `webverify` | active | PoC non-destruktif: SQLi (error/boolean/time), XSS refleksi, CMDi, LFI, open redirect | URL dgn placeholder `PAYLOAD` |
 | `accesscontrol` | active | Broken access control & IDOR: fetch resource tanpa session, tamper referensi objek (id±1/uuid swap), probe admin path dgn kontrol soft-404 | URL penuh + env `SABER_SESSION_COOKIE` |
 | `programheader` | active | Kepatuhan program: header identitas wajib di setiap request (fail-closed), pacing, hard budget, capture request+response sebagai bukti | header program + env `SABER_PROGRAM_IDENTITY` |
+| `crossaccount` | active | IDOR horizontal dgn DUA akun milik operator: A membaca objeknya sendiri, lalu URL yang sama diminta B; sesi dibuktikan via control URL dulu, verdict berlapis bukti | 2 credential + `control_url` + header program |
 | `wireless` | passive | Survei WiFi read-only netsh (interface, jaringan sekitar, profil) | Windows (netsh) |
 | `capture` | active | Rekam pcap per target (tshark) + sha256 chain of custody | `tshark` + Npcap + admin |
 | `mimikatz` | exploit | Post-ex: ekstrak kredensial LSASS (direct atau via session MSF) | `mimikatz.exe` (manual) |
@@ -631,6 +632,69 @@ modules:
     delay_sec: 1.0                   # jeda antar request
     max_requests: 50                 # plafon keras per run
     timeout_sec: 20
+```
+
+### `crossaccount`
+
+Active: object-level authorization (horizontal IDOR) test using **two accounts
+the operator owns**. `accesscontrol` guesses neighbors (id+1, id-1) from a
+single session; this module needs no guessing — account A reads its own
+object, then account B asks for the exact same URL. Two requests per object.
+
+Every guardrail here exists to prevent a FALSE finding, because that is the
+failure mode of this test class:
+
+- **Credentials are fail-closed.** Both account secrets come from the env vars
+  NAMED in config (`crossaccount_account_a_env`, default
+  `SABER_ACCOUNT_A_AUTH`; `..._b_env`, default `SABER_ACCOUNT_B_AUTH`) or are
+  passed straight to the constructor. A credential string becomes
+  `Authorization` (`Bearer ...`), a named header (`X-Api-Key: v`) or `Cookie`
+  (anything else) verbatim. Missing either one raises `MissingCredential`
+  **before any traffic** (audit `crossaccount.refused`).
+- **Program identity header is inherited** from the `programheader` block —
+  it belongs to the engagement, not to one plugin — so a run can never be
+  half-compliant. Empty name/value also refuses.
+- **Sessions are proven first.** `crossaccount_control_url` (an endpoint that
+  echoes the caller's identity, e.g. `GET /v1/me`) is fetched with A, then B.
+  A non-2xx stops the run immediately with `session-invalid` (audit
+  `crossaccount.session_invalid`): an expired token must never be reported as
+  "authorization works".
+- **Same identity is refused.** Identical control bodies mean the two
+  credentials are one account, which cannot prove separation
+  (`shared-identity`, audit `crossaccount.shared_identity`).
+- **Verdicts**: `protected` (B denied 401/403/404 — boundary working, no
+  finding), `different-object` (B got 200 but the server substituted another
+  object), `identical-body` (same bytes, payload has no identifier to compare
+  → `medium` with an explicit "confirm manually" note), `idor-same-object`
+  (B got 200 carrying A's identifier → `high`), `baseline-unavailable` (A
+  could not read it either, nothing judged). An anonymous 200 carrying the
+  same object is recorded separately as `critical`
+  (`crossaccount_check_unauthenticated`, default on).
+- **Evidence keeps no payload and no credential**: URL, both statuses,
+  matched FIELD NAMES, id prefix + length, body lengths, sha256 digests.
+- **Traffic discipline**: GET only, redirects not followed, pacing between
+  requests, hard budget checked before each request
+  (`crossaccount_max_requests`, default 40 → `BudgetExhausted`).
+
+```bash
+SABER_ACCOUNT_A_AUTH="session=..." SABER_ACCOUNT_B_AUTH="session=..." \
+  python -m saber scan https://api.example.com/v1/orders/9001 \
+  --modules crossaccount --dry-run
+```
+
+```yaml
+modules:
+  programheader:                     # identity header is shared, set it once
+    header_name: X-HackerOne-Research
+    header_value_env: SABER_PROGRAM_IDENTITY
+  crossaccount:
+    account_a_env: SABER_ACCOUNT_A_AUTH   # nama env, bukan nilai
+    account_b_env: SABER_ACCOUNT_B_AUTH
+    control_url: https://api.example.com/v1/me   # wajib; kosong = refused
+    delay_sec: 1.0
+    max_requests: 40                 # plafon keras per run
+    timeout_sec: 20
+    check_unauthenticated: true      # cek juga akses tanpa login (critical)
 ```
 
 ### `wireless`

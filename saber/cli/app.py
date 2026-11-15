@@ -57,6 +57,7 @@ _MODULES = [
     "saber.plugins.wireless",
     "saber.plugins.accesscontrol",
     "saber.plugins.programheader",
+    "saber.plugins.crossaccount",
     "saber.plugins.sessionrpc",
     "saber.plugins.cdpcapture",
 ]
@@ -221,8 +222,19 @@ def scan(
                 typer.echo(f"    [i] skipping {name} (not confirmed)")
                 continue
             confirmed = True
-        out = registry.run(name, allowed, ctx)
         typer.echo(f"[+] running module: {name}")
+        try:
+            out = registry.run(name, allowed, ctx)
+        except RuntimeError as exc:
+            # Guardrail stops (missing credential/identity, exhausted budget)
+            # are outcomes the operator must read, not tracebacks. The module
+            # has already written the reason to the audit log.
+            typer.echo(f"    [stopped] {exc}")
+            continue
+        if out.get("refused"):
+            # A refusal is a result, not a failure: the module declined to
+            # produce a verdict because the evidence for one was missing.
+            typer.echo(f"    [refused] {out['refused']}")
         if out.get("error"):
             typer.echo(f"    [!] {out['error']}")
         if not out.get("results") and not out.get("error"):
@@ -272,6 +284,22 @@ def scan(
                 for err in res.get("bundle_errors") or []:
                     typer.echo(f"      [bundle error] {err['url']}: {err['error']}")
                 for f in res["findings"]:
+                    sev = str(f.get("severity", "info")).upper()
+                    typer.echo(f"      [{sev}] {f.get('title', 'finding')}")
+            elif "would_request" in res:  # crossaccount dry-run plan
+                typer.echo(f"    [plan] {res['target']}:")
+                for step in res["would_request"]:
+                    typer.echo(f"      - {step}")
+            elif "status_owner" in res:  # crossaccount
+                typer.echo(
+                    f"    {res['target']}: verdict={res.get('verdict', '?')}"
+                    f" owner={res.get('status_owner')}"
+                    f" second={res.get('status_second')}"
+                    f" anon={res.get('anonymous_status')}"
+                    f" findings={len(res.get('findings') or [])}"
+                    + (" [dry-run]" if res.get("dry_run") else "")
+                )
+                for f in res.get("findings") or []:
                     sev = str(f.get("severity", "info")).upper()
                     typer.echo(f"      [{sev}] {f.get('title', 'finding')}")
             elif "status" in res:  # probe
