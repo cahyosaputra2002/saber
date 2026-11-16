@@ -35,7 +35,7 @@ import time
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Iterable, Mapping, Protocol
 from urllib.parse import urlsplit
 
 from ..core.evidence import Finding
@@ -51,6 +51,12 @@ DEFAULT_LOGIN_TIMEOUT = 600  # seconds to wait for the operator to log in
 DEFAULT_CAPTURE_TIMEOUT = 40  # drain window per page
 DEFAULT_MAX_CAPTURES = 12
 DEFAULT_OUTDIR = ""  # fail-closed: captures contain session cookies
+# The header(s) that mark a request as authenticated and therefore worth
+# replaying. Google RPC carries `Authorization: SAPISIDHASH ...`; Meta web RPC
+# (www.facebook.com/api/graphql) carries cookies + fb_dtsg/x-fb-friendly-name
+# and NO Authorization header, so the signal is configurable. Multiple names
+# are OR-ed; matching is case-insensitive.
+DEFAULT_AUTH_HEADERS: tuple[str, ...] = ("authorization",)
 # Origin state cleared per page by refresh_storage: service workers and
 # cache (cache-first revisits swallow network events), plus page storage
 # that can hold one-shot RPC flags. COOKIES ARE NEVER CLEARED — the
@@ -89,19 +95,27 @@ def host_of(url: str) -> str:
 
 
 def is_replayable_auth_request(
-    method: str, url: str, headers: Mapping[str, str]
+    method: str,
+    url: str,
+    headers: Mapping[str, str],
+    auth_headers: Iterable[str] = DEFAULT_AUTH_HEADERS,
 ) -> bool:
     """The replayability classifier: an authenticated request is worth a
     capture file only when (a) https — replay of session cookies over http
     is never the browser path, (b) a MUTATING verb — a GET answer cannot
-    be turned into a write, (c) an Authorization header is present — the
+    be turned into a write, (c) one of `auth_headers` is present — the
     signal that this endpoint speaks authenticated RPC, not public API.
-    Preflight OPTIONS never carries credentials and is never captured."""
+    Preflight OPTIONS never carries credentials and is never captured.
+
+    `auth_headers` defaults to the Google Authorization header; a site whose
+    session rides in cookies + a CSRF/anti-forgery header (Meta web RPC)
+    passes its own signal (e.g. ["x-fb-friendly-name"])."""
     if not (url or "").lower().startswith("https://"):
         return False
     if (method or "").upper() not in REPLAYABLE_VERBS:
         return False
-    return any((k or "").lower() == "authorization" for k in (headers or {}))
+    wanted = {h.lower() for h in auth_headers}
+    return any((k or "").lower() in wanted for k in (headers or {}))
 
 
 def cookie_matches(host: str, cookie: Mapping[str, Any]) -> bool:
@@ -299,6 +313,7 @@ class CdpCaptureCore:
         host_patterns: list[str],
         max_captures: int,
         cookies: list[dict],
+        auth_headers: Iterable[str] = DEFAULT_AUTH_HEADERS,
     ) -> list[_Rec]:
         """Apply the replayability classifier, cookie synthesis, and the
         capture budget. Returns records in deterministic order."""
@@ -310,7 +325,9 @@ class CdpCaptureCore:
                 continue
             if not any(host_matches(host_of(rec.url), p) for p in host_patterns):
                 continue
-            if not is_replayable_auth_request(rec.method, rec.url, rec.headers):
+            if not is_replayable_auth_request(
+                rec.method, rec.url, rec.headers, auth_headers
+            ):
                 continue
             if not any((k or "").lower() == "cookie" for k in rec.headers):
                 synth = synthesize_cookie(cookies, rec.url)
@@ -340,6 +357,7 @@ class CdpCapturePlugin(SaberPlugin):
         max_captures: int = DEFAULT_MAX_CAPTURES,
         outdir: str = DEFAULT_OUTDIR,
         refresh_storage: bool | None = None,
+        auth_headers: list[str] | None = None,
     ) -> None:
         """`wire` injects the CDP session so tests never touch a browser.
 
@@ -374,6 +392,12 @@ class CdpCapturePlugin(SaberPlugin):
         self._explicit_max = max_captures != DEFAULT_MAX_CAPTURES
         self.outdir = outdir
         self._explicit_outdir = outdir != DEFAULT_OUTDIR
+        self.auth_headers = (
+            list(auth_headers)
+            if auth_headers is not None
+            else list(DEFAULT_AUTH_HEADERS)
+        )
+        self._explicit_auth_headers = auth_headers is not None
         self.refresh_storage = bool(refresh_storage)
         # None-sentinel: explicit False must beat config (bool defaults
         # otherwise make "off" indistinguishable from "unset").
@@ -403,6 +427,8 @@ class CdpCapturePlugin(SaberPlugin):
             self.outdir = cfg.cdpcapture_outdir
         if not self._explicit_refresh:
             self.refresh_storage = cfg.cdpcapture_refresh_storage
+        if not self._explicit_auth_headers:
+            self.auth_headers = list(cfg.cdpcapture_auth_headers)
 
     # ---------- main ----------
 
@@ -522,7 +548,9 @@ class CdpCapturePlugin(SaberPlugin):
 
         # 3. classify + budget
         cookies = wire.command("Network.getAllCookies", timeout=5).get("cookies", [])
-        records = core.collect(self.host_patterns, self.max_captures, cookies)
+        records = core.collect(
+            self.host_patterns, self.max_captures, cookies, self.auth_headers
+        )
         budget_reached = len(core.records) > 0 and len(records) >= self.max_captures
 
         outdir = Path(self.outdir)

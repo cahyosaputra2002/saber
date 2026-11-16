@@ -714,3 +714,83 @@ def test_build_curl_roundtrips_through_sessionrpc_parser() -> None:
     assert cap.method == "PUT"
     assert cap.body == "[42]"
     assert cap.headers["Authorization"] == "h"
+
+
+# ---------- configurable auth signal ---------------------------------------
+#
+# The replayability signal was hard-coded to an Authorization header (the
+# Google SAPISIDHASH shape). Meta web RPC (www.facebook.com/api/graphql)
+# authenticates with cookies + fb_dtsg and carries NO Authorization header,
+# so that whole surface would be invisible to the collector. The signal is
+# now configurable; the default keeps the Google chain byte-for-byte.
+
+
+def test_auth_signal_defaults_to_authorization_header() -> None:
+    assert is_replayable_auth_request("POST", CAPTURE_URL, {"Authorization": "x"})
+    assert not is_replayable_auth_request(
+        "POST", CAPTURE_URL, {"X-Fb-Friendly-Name": "x", "Cookie": "c_user=1"}
+    )
+
+
+def test_auth_signal_can_be_reconfigured_for_a_cookie_csrf_api() -> None:
+    hs = {"X-Fb-Friendly-Name": "ComposerStoryCreateMutation", "Cookie": "c_user=1"}
+    assert is_replayable_auth_request(
+        "POST", CAPTURE_URL, hs, auth_headers=["x-fb-friendly-name"]
+    )
+    # https + mutating verb gates still apply
+    assert not is_replayable_auth_request(
+        "GET", CAPTURE_URL, hs, auth_headers=["x-fb-friendly-name"]
+    )
+
+
+def test_auth_signal_accepts_several_header_names_case_insensitively() -> None:
+    assert is_replayable_auth_request(
+        "POST",
+        CAPTURE_URL,
+        {"X-Csrftoken": "t"},
+        auth_headers=["Authorization", "X-CSRFToken"],
+    )
+
+
+def test_collect_uses_configured_auth_signal() -> None:
+    from saber.plugins.cdpcapture import CdpCaptureCore
+
+    core = CdpCaptureCore()
+    core.on_event(
+        {
+            "method": "Network.requestWillBeSent",
+            "params": {
+                "requestId": "1",
+                "request": {
+                    "url": "https://api.wing.com/api/graphql/",
+                    "method": "POST",
+                    "headers": {"X-Fb-Friendly-Name": "X"},
+                },
+            },
+        }
+    )
+    assert core.collect(["api.wing.com"], 5, []) == []
+    out = core.collect(["api.wing.com"], 5, [], auth_headers=["x-fb-friendly-name"])
+    assert [r.url for r in out] == ["https://api.wing.com/api/graphql/"]
+
+
+def test_config_auth_headers_reach_the_plugin(tmp_path) -> None:
+    from saber.core.config import load_config
+
+    cfgfile = tmp_path / "eng.yaml"
+    cfgfile.write_text(
+        'modules:\n  cdpcapture:\n    auth_headers: ["x-fb-friendly-name"]\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(cfgfile)
+    assert cfg.cdpcapture_auth_headers == ["x-fb-friendly-name"]
+    ctx = make_ctx(tmp_path, ["api.wing.com"], config=cfg)
+    plugin = CdpCapturePlugin()
+    plugin._apply_config(ctx)
+    assert plugin.auth_headers == ["x-fb-friendly-name"]
+
+
+def test_auth_headers_default_is_authorization() -> None:
+    from saber.core.config import load_config
+
+    assert load_config(None).cdpcapture_auth_headers == ["authorization"]

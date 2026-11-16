@@ -35,7 +35,7 @@ import shlex
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from ..core.evidence import Finding
 from ..core.http import HttpProvider, RealHttp
@@ -57,6 +57,13 @@ DEFAULT_DELAY_SEC = 1.0
 DEFAULT_MAX_REQUESTS = 12
 DEFAULT_MODES = ["origin", "authstrip", "attacker"]
 DEFAULT_CAPTURES_DIR = ""
+# The auth surface a capture may carry. Google RPC uses an Authorization
+# header (SAPISIDHASH); Meta web RPC uses cookies + fb_dtsg (body) and
+# x-csrftoken/x-fb-lsd (headers) with NO Authorization header. Which headers
+# and urlencoded body fields the attacker-shaped deltas strip is configurable;
+# the defaults keep the Google chain byte-for-byte.
+DEFAULT_AUTH_HEADERS: tuple[str, ...] = ("authorization",)
+DEFAULT_AUTH_BODY_FIELDS: tuple[str, ...] = ()
 
 # Request headers a browser may send cross-site WITHOUT triggering a
 # preflight (the fetch CORS-safelist). Everything else is "non-simple"
@@ -293,8 +300,36 @@ class PreparedRequest:
     body: str
 
 
-def build_request(capture: Capture, mode: str, evil_origin: str) -> PreparedRequest:
+def _strip_body_fields(body: str, fields: Sequence[str]) -> str:
+    """Drop configured keys from an urlencoded body, preserving order.
+
+    Meta web RPC passes its anti-forgery token (`fb_dtsg`) in the BODY, so an
+    attacker-shaped delta must omit it the way a cross-site page cannot know
+    it. A non-urlencoded body (JSON, protobuf) has no `k=v&` structure and is
+    returned unchanged — this never rewrites a body it does not understand."""
+    if not body or not fields:
+        return body
+    wanted = {f.lower() for f in fields}
+    kept = [
+        pair for pair in body.split("&") if pair.split("=", 1)[0].lower() not in wanted
+    ]
+    return "&".join(kept)
+
+
+def build_request(
+    capture: Capture,
+    mode: str,
+    evil_origin: str,
+    auth_headers: Sequence[str] = DEFAULT_AUTH_HEADERS,
+    auth_body_fields: Sequence[str] = DEFAULT_AUTH_BODY_FIELDS,
+) -> PreparedRequest:
     """Apply exactly ONE delta class to a capture.
+
+    `auth_headers`/`auth_body_fields` name the auth surface the
+    authstrip/attacker/orignull/simple deltas strip (default: the
+    Authorization header of the Google chain; Meta would pass
+    ["x-csrftoken"] and ["fb_dtsg"]). origin/tokenleak/preflight never touch
+    it — they either test reflection or replay verbatim.
 
     origin     - swap Origin for the test origin: does the server REFLECT
                  an arbitrary origin in ACAO? (the auth header stays, so a
@@ -327,39 +362,58 @@ def build_request(capture: Capture, mode: str, evil_origin: str) -> PreparedRequ
     if mode not in MODES:
         raise ValueError(f"unknown sessionrpc mode: {mode}")
     headers = normalize_headers(capture.headers)
+    drop_auth = {h.lower() for h in auth_headers}
+
+    def without_auth(hs: Mapping[str, str]) -> dict[str, str]:
+        return {k: v for k, v in hs.items() if k.lower() not in drop_auth}
 
     if mode == "tokenleak":
-        return PreparedRequest(capture.method, capture.url, headers, capture.body)
+        return PreparedRequest(capture.method, capture.url, dict(headers), capture.body)
 
     if mode == "origin":
-        headers = {k: v for k, v in headers.items() if k.lower() != "origin"}
-        headers["Origin"] = evil_origin
-        return PreparedRequest(capture.method, capture.url, headers, capture.body)
+        h = {k: v for k, v in headers.items() if k.lower() != "origin"}
+        h["Origin"] = evil_origin
+        return PreparedRequest(capture.method, capture.url, h, capture.body)
     if mode == "authstrip":
-        headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
-        return PreparedRequest(capture.method, capture.url, headers, capture.body)
+        return PreparedRequest(
+            capture.method,
+            capture.url,
+            without_auth(headers),
+            _strip_body_fields(capture.body, auth_body_fields),
+        )
     if mode == "attacker":
-        headers = {
+        h = {
             k: v
             for k, v in headers.items()
-            if k.lower() not in ("origin", "referer", "authorization")
+            if k.lower() not in ("origin", "referer") and k.lower() not in drop_auth
         }
-        headers["Origin"] = evil_origin
-        headers["Referer"] = evil_origin + "/"
-        return PreparedRequest(capture.method, capture.url, headers, capture.body)
+        h["Origin"] = evil_origin
+        h["Referer"] = evil_origin + "/"
+        return PreparedRequest(
+            capture.method,
+            capture.url,
+            h,
+            _strip_body_fields(capture.body, auth_body_fields),
+        )
     if mode == "orignull":
         # Sandboxed-iframe vector: an <iframe sandbox> without
         # allow-same-origin is an OPAQUE origin, so the browser sends
         # `Origin: null` and no Referer; SameSite=None cookies still
         # attach (cross-site context). An attacker cannot mint an
-        # origin-bound hash, so drop Authorization like the attacker delta.
-        headers = {
+        # origin-bound hash (or know the body's anti-forgery token), so
+        # drop both like the attacker delta.
+        h = {
             k: v
             for k, v in headers.items()
-            if k.lower() not in ("origin", "referer", "authorization")
+            if k.lower() not in ("origin", "referer") and k.lower() not in drop_auth
         }
-        headers["Origin"] = "null"
-        return PreparedRequest(capture.method, capture.url, headers, capture.body)
+        h["Origin"] = "null"
+        return PreparedRequest(
+            capture.method,
+            capture.url,
+            h,
+            _strip_body_fields(capture.body, auth_body_fields),
+        )
     if mode == "preflight":
         return PreparedRequest(
             "OPTIONS",
@@ -373,7 +427,8 @@ def build_request(capture: Capture, mode: str, evil_origin: str) -> PreparedRequ
             },
             "",
         )
-    # simple
+    # simple: a bare form POST — the one path with NO preflight. An attacker
+    # cannot attach the anti-forgery token either, so strip it too.
     keep: dict[str, str] = {}
     for k, v in headers.items():
         if k.lower() in ("cookie", "user-agent", "accept", "accept-language"):
@@ -381,7 +436,12 @@ def build_request(capture: Capture, mode: str, evil_origin: str) -> PreparedRequ
     keep["Origin"] = evil_origin
     keep["Referer"] = evil_origin + "/"
     keep["Content-Type"] = "text/plain"
-    return PreparedRequest(capture.method, capture.url, keep, capture.body)
+    return PreparedRequest(
+        capture.method,
+        capture.url,
+        keep,
+        _strip_body_fields(capture.body, auth_body_fields),
+    )
 
 
 # ---------- classification (status + CORS headers only, never bodies) ----------
@@ -534,12 +594,16 @@ class SessionRpcPlugin(SaberPlugin):
         modes: list[str] | None = None,
         max_requests: int = DEFAULT_MAX_REQUESTS,
         captures_dir: str = DEFAULT_CAPTURES_DIR,
+        auth_headers: list[str] | None = None,
+        auth_body_fields: list[str] | None = None,
     ) -> None:
         """`http` injects the HTTP layer so tests never touch the network.
 
         Targets are capture file paths (or a directory of *.sh) in library
         mode; a NETWORK host target (what the CLI passes) instead selects
-        matching captures from `captures_dir`.
+        matching captures from `captures_dir`. `auth_headers`/
+        `auth_body_fields` name the auth surface the deltas strip (see
+        build_request); the defaults are the Google Authorization shape.
         """
         self._http = http or RealHttp()
         self.timeout_sec = timeout_sec
@@ -554,6 +618,18 @@ class SessionRpcPlugin(SaberPlugin):
         self._explicit_max = max_requests != DEFAULT_MAX_REQUESTS
         self.captures_dir = captures_dir
         self._explicit_captures_dir = captures_dir != DEFAULT_CAPTURES_DIR
+        self.auth_headers = (
+            list(auth_headers)
+            if auth_headers is not None
+            else list(DEFAULT_AUTH_HEADERS)
+        )
+        self._explicit_auth_headers = auth_headers is not None
+        self.auth_body_fields = (
+            list(auth_body_fields)
+            if auth_body_fields is not None
+            else list(DEFAULT_AUTH_BODY_FIELDS)
+        )
+        self._explicit_auth_body_fields = auth_body_fields is not None
 
     # ---------- config ----------
 
@@ -572,6 +648,10 @@ class SessionRpcPlugin(SaberPlugin):
             self.max_requests = cfg.sessionrpc_max_requests
         if not self._explicit_captures_dir:
             self.captures_dir = cfg.sessionrpc_captures_dir
+        if not self._explicit_auth_headers:
+            self.auth_headers = list(cfg.sessionrpc_auth_headers)
+        if not self._explicit_auth_body_fields:
+            self.auth_body_fields = list(cfg.sessionrpc_auth_body_fields)
 
     # ---------- main ----------
 
@@ -631,7 +711,13 @@ class SessionRpcPlugin(SaberPlugin):
         seen_findings: set[tuple[str, str]] = set()
         for name, cap in captures:
             for mode in self.modes:
-                prepared = build_request(cap, mode, self.evil_origin)
+                prepared = build_request(
+                    cap,
+                    mode,
+                    self.evil_origin,
+                    self.auth_headers,
+                    self.auth_body_fields,
+                )
                 if ctx.dry_run:
                     ctx.evidence.audit(
                         actor=self.name,

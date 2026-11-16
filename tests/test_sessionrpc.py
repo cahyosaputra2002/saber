@@ -28,6 +28,7 @@ from saber.core.plugin import ModuleContext
 from saber.core.scope import Scope, ScopeGate
 from saber.plugins.sessionrpc import (
     DEFAULT_EVIL_ORIGIN,
+    Capture,
     SessionRpcPlugin,
     build_request,
     classify,
@@ -921,3 +922,103 @@ def test_run_tokenleak_anonymous_protojson_sid_records_candidate(tmp_path) -> No
     assert len(fs) == 1
     assert "gsessionid-candidate" in fs[0]["evidence"]["token_patterns"]
     assert sid not in json.dumps(out) + json.dumps(fs)
+
+
+# ---------- configurable auth surface --------------------------------------
+#
+# The deltas stripped an Authorization header (the Google shape). Meta web RPC
+# authenticates with cookies + fb_dtsg (in the body) and x-csrftoken, so
+# `authstrip` on a Meta capture would be a no-op. Which headers and body fields
+# count as the auth surface is now configurable; defaults are unchanged.
+
+
+def _meta_capture() -> Capture:
+    return Capture(
+        url="https://www.facebook.com/api/graphql/",
+        method="POST",
+        headers={
+            "Cookie": "c_user=1; xs=fake",
+            "X-Fb-Friendly-Name": "ComposerStoryCreateMutation",
+            "X-Csrftoken": "tok",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Origin": "https://www.facebook.com",
+        },
+        body="av=1&fb_dtsg=abc&variables=%7B%7D",
+    )
+
+
+def test_authstrip_default_leaves_a_non_authorization_csrf_header() -> None:
+    pre = build_request(_meta_capture(), "authstrip", DEFAULT_EVIL_ORIGIN)
+    assert "X-Csrftoken" in pre.headers  # default only strips Authorization
+    assert "Cookie" in pre.headers
+
+
+def test_authstrip_strips_configured_auth_headers() -> None:
+    pre = build_request(
+        _meta_capture(), "authstrip", DEFAULT_EVIL_ORIGIN, auth_headers=["x-csrftoken"]
+    )
+    assert "X-Csrftoken" not in pre.headers
+    assert "Cookie" in pre.headers  # SameSite=None attacker keeps the cookie
+    assert pre.headers["Origin"] == "https://www.facebook.com"
+
+
+def test_attacker_and_orignull_strip_configured_auth_headers() -> None:
+    for mode in ("attacker", "orignull"):
+        pre = build_request(
+            _meta_capture(), mode, DEFAULT_EVIL_ORIGIN, auth_headers=["x-csrftoken"]
+        )
+        assert "X-Csrftoken" not in pre.headers
+
+
+def test_body_fields_are_stripped_from_urlencoded_body() -> None:
+    pre = build_request(
+        _meta_capture(), "authstrip", DEFAULT_EVIL_ORIGIN, auth_body_fields=["fb_dtsg"]
+    )
+    assert "fb_dtsg" not in pre.body
+    assert "av=1" in pre.body
+    assert "variables=%7B%7D" in pre.body
+
+
+def test_body_field_strip_is_a_noop_on_non_urlencoded_body() -> None:
+    cap = Capture(url=CAPTURE_URL, method="POST", headers={}, body='{"a":1}')
+    pre = build_request(
+        cap, "attacker", DEFAULT_EVIL_ORIGIN, auth_body_fields=["fb_dtsg"]
+    )
+    assert pre.body == '{"a":1}'
+
+
+def test_simple_mode_also_drops_configured_body_fields() -> None:
+    pre = build_request(
+        _meta_capture(), "simple", DEFAULT_EVIL_ORIGIN, auth_body_fields=["fb_dtsg"]
+    )
+    assert "fb_dtsg" not in pre.body
+    assert pre.headers["Content-Type"] == "text/plain"
+
+
+def test_config_auth_surface_reaches_the_plugin(tmp_path) -> None:
+    from saber.core.config import load_config
+
+    cfgfile = tmp_path / "eng.yaml"
+    cfgfile.write_text(
+        "modules:\n"
+        "  sessionrpc:\n"
+        '    auth_headers: ["x-csrftoken"]\n'
+        '    auth_body_fields: ["fb_dtsg"]\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(cfgfile)
+    assert cfg.sessionrpc_auth_headers == ["x-csrftoken"]
+    assert cfg.sessionrpc_auth_body_fields == ["fb_dtsg"]
+    ctx = make_ctx(tmp_path, ["*.wing.com"], config=cfg)
+    plugin = SessionRpcPlugin()
+    plugin._apply_config(ctx)
+    assert plugin.auth_headers == ["x-csrftoken"]
+    assert plugin.auth_body_fields == ["fb_dtsg"]
+
+
+def test_auth_surface_defaults_preserve_google_chain() -> None:
+    from saber.core.config import load_config
+
+    cfg = load_config(None)
+    assert cfg.sessionrpc_auth_headers == ["authorization"]
+    assert cfg.sessionrpc_auth_body_fields == []

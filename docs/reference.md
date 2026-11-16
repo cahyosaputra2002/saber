@@ -961,7 +961,11 @@ Config: `modules.sessionrpc` — `sessionrpc_modes` (default
 (`https://evil.example`), `sessionrpc_timeout_sec` (30),
 `sessionrpc_delay_sec` (1.0), `sessionrpc_max_requests` (12),
 `sessionrpc_captures_dir` (`""` — wajib diisi untuk pemakaian CLI
-berbasis host; simpan capture di luar repo karena berisi sesi).
+berbasis host; simpan capture di luar repo karena berisi sesi),
+`sessionrpc_auth_headers` (`["authorization"]` — header yang dianggap
+permukaan auth, ditanggalkan delta attacker-shaped) dan
+`sessionrpc_auth_body_fields` (`[]` — field urlencoded yang ditanggalkan,
+mis. `["fb_dtsg"]` untuk Meta yang menaruh token anti-forgery di body).
 
 ```bash
 python -m saber scan www.wing.com --modules sessionrpc --dry-run   # lihat rencana replay
@@ -1010,7 +1014,10 @@ jadi `https://host`), `host_patterns` (`*.clients6.google.com` — pola
 tangkap, bukan scope gate), `cdp_port` (9223), `login_cookie` (SAPISID),
 `login_domain` (google.com), `login_timeout` (600s), `capture_timeout` (40s
 window per halaman), `max_captures` (12), `outdir` (`""` — wajib diisi,
-simpan di luar repo), `refresh_storage` (false).
+simpan di luar repo), `refresh_storage` (false), `auth_headers`
+(`["authorization"]` — header yang menandai request terotentikasi/replayable;
+OR, case-insensitive. Situs yang sesinya di cookie + header CSRF tanpa
+`Authorization` — mis. Meta web RPC — memakai `["x-fb-friendly-name"]`).
 
 **`refresh_storage` (field lesson VRP widening):** RPC terotentikasi pada
 permukaan internal sering bersifat **one-shot per state profil** — kunjungan

@@ -304,6 +304,11 @@ DEFAULT_CONFIG = {
             "delay_sec": 1.0,
             "max_requests": 12,
             "captures_dir": "",
+            # which request headers / urlencoded body fields the attacker-shaped
+            # deltas strip. Defaults = the Google Authorization shape; Meta web
+            # RPC would set ["x-csrftoken"] / ["fb_dtsg"].
+            "auth_headers": ["authorization"],
+            "auth_body_fields": [],
         },
         # --- cdpcapture (authenticated request harvesting from a live ---
         # operator session; born from the VRP engagement Tahap 1) -------
@@ -325,6 +330,9 @@ DEFAULT_CONFIG = {
             "max_captures": 12,
             "outdir": "",
             "refresh_storage": False,
+            # the header(s) marking a request as authenticated/replayable;
+            # default = Google Authorization. Meta web RPC: x-fb-friendly-name.
+            "auth_headers": ["authorization"],
         },
     },
 }
@@ -541,6 +549,9 @@ class GuardrailConfig:
     sessionrpc_delay_sec: float = 1.0
     sessionrpc_max_requests: int = 12
     sessionrpc_captures_dir: str = ""
+    # auth surface the attacker-shaped deltas strip (see build_request)
+    sessionrpc_auth_headers: list = field(default_factory=lambda: ["authorization"])
+    sessionrpc_auth_body_fields: list = field(default_factory=list)
     # --- cdpcapture (browser session capture via Chrome DevTools Protocol) --
     # Mirror of DEFAULT_CONFIG["modules"]["cdpcapture"]; load_config maps
     # yaml into these. outdir stays "" by default: captures hold live
@@ -559,6 +570,8 @@ class GuardrailConfig:
     # clear per-page origin state (SW/cache/page storage, NEVER cookies)
     # before navigation to re-trigger first-visit RPCs
     cdpcapture_refresh_storage: bool = False
+    # the header(s) marking a request as authenticated/replayable
+    cdpcapture_auth_headers: list = field(default_factory=lambda: ["authorization"])
 
     def warnings(self) -> list[str]:
         """Soft warnings shown at startup. Empty when all defaults are kept."""
@@ -1350,6 +1363,18 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
                 DEFAULT_CONFIG["modules"]["sessionrpc"]["captures_dir"],
             )
         ),
+        sessionrpc_auth_headers=list(
+            sessionrpc_mod.get(
+                "auth_headers",
+                DEFAULT_CONFIG["modules"]["sessionrpc"]["auth_headers"],
+            )
+        ),
+        sessionrpc_auth_body_fields=list(
+            sessionrpc_mod.get(
+                "auth_body_fields",
+                DEFAULT_CONFIG["modules"]["sessionrpc"]["auth_body_fields"],
+            )
+        ),
         cdpcapture_pages=list(
             cdpcapture_mod.get(
                 "pages", DEFAULT_CONFIG["modules"]["cdpcapture"]["pages"]
@@ -1405,6 +1430,12 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
             cdpcapture_mod.get(
                 "refresh_storage",
                 DEFAULT_CONFIG["modules"]["cdpcapture"]["refresh_storage"],
+            )
+        ),
+        cdpcapture_auth_headers=list(
+            cdpcapture_mod.get(
+                "auth_headers",
+                DEFAULT_CONFIG["modules"]["cdpcapture"]["auth_headers"],
             )
         ),
     )
