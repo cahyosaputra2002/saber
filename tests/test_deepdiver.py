@@ -2312,3 +2312,82 @@ def test_browser_source_surfaces_a_fetch_exception() -> None:
 
     assert body.status == 0
     assert "Failed to fetch" in body.error
+
+
+# --------------------------------- provenance checks in shapes the field used
+#
+# Manual review of the five page-level listeners on the Meta engagement
+# (16 Nov 2026) found ALL of them gated — three in shapes the extractor could
+# not see, which minted phantom `chain.message-forge` candidates. The check is
+# deliberately generous: a false "gated" hides a research lead, a false "open"
+# wastes triage on a phantom and invites a bogus report.
+
+
+def _listener_kinds(body: str) -> list[str]:
+    return [s["kind"] for s in _extract(body).sinks]
+
+
+def test_delegated_origin_check_is_recognised() -> None:
+    """`addEventListener("message", e => helper(e, expected))` where the helper
+    does the checking — the Tealium module on meta.com does exactly this."""
+    body = (
+        "var m=function(t){return t.replace(/^\\/|\\/$/g,'')},"
+        "p=function(t,n){t.origin.match(m(n))!==null&&d(t.data)};"
+        'window.addEventListener("message",function(e){return p(e,r)});'
+    )
+
+    assert "sink.postmessage_listener" not in _listener_kinds(body)
+    mutated = body.replace("t.origin.match(m(n))", "t.origin.value(m(n))")
+    assert "sink.postmessage_listener" in _listener_kinds(mutated)
+
+
+def test_inline_match_form_is_recognised() -> None:
+    """`e.origin.match(pattern)` and `RE.test(e.origin)` are real checks; the
+    old pattern only knew `!==`/`===`."""
+    for body in (
+        'window.addEventListener("message",function(e){if(e.origin.match(p))g(e.data)});',
+        'window.addEventListener("message",function(e){if(re.test(e.origin))g(e.data)});',
+    ):
+        assert "sink.postmessage_listener" not in _listener_kinds(body)
+
+
+def test_named_handler_defined_above_is_recognised() -> None:
+    """`addEventListener("message", s)` keeps its code where `s` was defined,
+    which can sit far above the registration (live: ~330 chars)."""
+    filler = "&" * 400
+    body = (
+        "var s=function(n){n.origin!==window.location.origin||typeof n.data!="
+        '"string"||(go(n))};'
+        f"var unrelated='{filler}';"
+        'window.addEventListener("message",s);'
+    )
+
+    assert "sink.postmessage_listener" not in _listener_kinds(body)
+    mutated = body.replace(
+        "n.origin!==window.location.origin", "n.data!==window.location.origin"
+    )
+    assert "sink.postmessage_listener" in _listener_kinds(mutated)
+
+
+def test_same_window_source_check_is_recognised() -> None:
+    """`e.source === window` only passes for messages this window sent itself —
+    the Emscripten setImmediate polyfill guards exactly this way."""
+    body = (
+        'window.addEventListener("message",function(t){t.source===window'
+        '&&t.data==="__emcc"&&(t.stopPropagation(),q.shift()())},!0);'
+    )
+
+    assert "sink.postmessage_listener" not in _listener_kinds(body)
+    mutated = body.replace("t.source===window", "t.source===parent")
+    assert "sink.postmessage_listener" in _listener_kinds(mutated)
+
+
+def test_a_genuinely_open_listener_is_still_a_sink() -> None:
+    """The complement: unrelated neighbouring code must not launder an open
+    listener into a 'gated' one."""
+    body = (
+        "function unrelated(a){return a}"
+        'window.addEventListener("message",function(e){handle(e.data)});'
+    )
+
+    assert "sink.postmessage_listener" in _listener_kinds(body)

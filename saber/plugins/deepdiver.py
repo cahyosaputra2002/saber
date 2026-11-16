@@ -101,13 +101,29 @@ _FORM_TARGET = re.compile(r"\.target\s*=\s*[\"']([A-Za-z0-9_\-]{1,60})[\"']")
 # composing a phantom message-forge chain.
 _MESSAGE_LISTENER = MESSAGE_LISTENER
 _IS_PAGE_LISTENER = partial(is_page_listener, receivers=UNAMBIGUOUS_PAGE_RECEIVERS)
-# any comparison against <name>.origin, either side of the operator —
-# deliberately stricter than the shared "any .origin reference": a bare
-# mention is not validation, so this stays local to deepdiver.
+# Provenance checks that gate message handlers. Besides comparisons, accept
+# common matcher forms (`event.origin.match(...)`, `re.test(event.origin)`)
+# and the same-window source guard used by Emscripten's setImmediate polyfill.
 _ORIGIN_CHECK = re.compile(
     r"[A-Za-z_$][\w$]*\.origin\s*(?:!==?|===?)\s*\S"
     r"|\S\s*(?:!==?|===?)\s*[A-Za-z_$][\w$]*\.origin"
+    r"|[A-Za-z_$][\w$]*\.origin\s*\.\s*(?:match|includes|startsWith|endsWith|indexOf)\s*\("
+    r"|[A-Za-z_$][\w$]*\s*\.\s*test\s*\(\s*[A-Za-z_$][\w$]*\.origin"
 )
+_SOURCE_CHECK = re.compile(
+    r"[A-Za-z_$][\w$]*\.source\s*(?:!==?|===?)\s*(?:window|self|globalThis|this)\b"
+)
+_CALL_NAME = re.compile(r"\b([A-Za-z_$][\w$]*)\s*\(")
+_NON_HELPER_CALLS = frozenset(
+    {"if", "for", "while", "switch", "catch", "function", "return", "typeof", "new"}
+)
+# Bounded static lookups: a bundle is megabytes, so a listener is analysed from
+# its own call expression plus a neighbourhood, never a whole-body scan.
+_LISTENER_EXPRESSION_CAP = 12000
+_DEFINITION_SPAN = 3000
+_DEFINITION_LIMIT = 1600
+_MAX_DELEGATED_HELPERS = 6
+
 # external POST/submit targets: (url group, optional method group)
 _POST_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
@@ -233,6 +249,110 @@ class TrustMap:
         }
 
 
+def _definition_near(
+    body: str,
+    name: str,
+    anchor: int,
+    span: int = _DEFINITION_SPAN,
+    limit: int = _DEFINITION_LIMIT,
+) -> str:
+    """The text of the CLOSEST `name` definition around `anchor`, or "".
+
+    Minified bundles reuse single letters (`_`, `p`, `s`), so a definition has
+    to be resolved near the listener that calls it — searching the whole
+    multi-megabyte body from byte 0 grabs an unrelated `p=function` thousands
+    of bytes away (measured on meta.com's Tealium bundle: the real `_` sits
+    852 bytes before the listener, but 38 candidates exist)."""
+    escaped = re.escape(name)
+    window_start = max(0, anchor - span)
+    window = body[window_start : min(len(body), anchor + span)]
+    best: tuple[int, int] | None = None  # (distance from anchor, position)
+    for pattern in (
+        rf"function\s+{escaped}\s*\(",
+        rf"\b{escaped}\s*=\s*function\b",
+        rf"\b{escaped}\s*=\s*(?:async\s*)?\(",
+        rf"\b{escaped}\s*=\s*(?:async\s*)?[A-Za-z_$][\w$]*\s*=>",
+    ):
+        for found in re.finditer(pattern, window):
+            position = window_start + found.start()
+            distance = abs(position - anchor)
+            if best is None or distance < best[0]:
+                best = (distance, position)
+    if best is None:
+        return ""
+    return body[best[1] : best[1] + limit]
+
+
+def _listener_expression(body: str, match: re.Match[str]) -> str:
+    """Return this addEventListener call's arguments using bounded delimiter scanning."""
+    depth = 1  # the opening parenthesis of addEventListener precedes the match
+    quote = ""
+    escaped = False
+    index = match.end()
+    start = index
+    while index < len(body) and index - start < _LISTENER_EXPRESSION_CAP:
+        char = body[index]
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+        elif char in "\\\"'`":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return body[start:index]
+        index += 1
+    return body[start : min(len(body), start + _LISTENER_EXPRESSION_CAP)]
+
+
+def _listener_is_gated(body: str, match: re.Match[str]) -> bool:
+    """Recognize inline, named-handler, and directly delegated provenance checks.
+
+    Only this listener's call expression and a neighbourhood are read, and
+    only directly called local helpers are followed; this is a conservative
+    static triage heuristic, not a JavaScript parser."""
+    anchor = match.start()
+    expression = _listener_expression(body, match)
+    if _ORIGIN_CHECK.search(expression) or _SOURCE_CHECK.search(expression):
+        return True
+
+    # addEventListener(type, handlerRef) — resolve the handler's local body.
+    tail = expression.lstrip()
+    if tail.startswith(","):
+        tail = tail[1:]
+    handler = re.match(r"\s*([A-Za-z_$][\w$]*)", tail)
+    fragments: list[str] = []
+    handler_name = handler.group(1) if handler else ""
+    if handler_name and handler_name != "function":
+        definition = _definition_near(body, handler_name, anchor)
+        if definition:
+            fragments.append(definition)
+
+    # addEventListener(type, e => helper(e, expectedOrigin)): inspect a small
+    # number of directly-called local helpers in the listener expression.
+    seen: set[str] = set()
+    for name in _CALL_NAME.findall(expression):
+        if name in _NON_HELPER_CALLS or name == handler_name or name in seen:
+            continue
+        seen.add(name)
+        if len(seen) > _MAX_DELEGATED_HELPERS:
+            break
+        definition = _definition_near(body, name, anchor)
+        if definition:
+            fragments.append(definition)
+
+    return any(
+        _ORIGIN_CHECK.search(fragment) or _SOURCE_CHECK.search(fragment)
+        for fragment in fragments
+    )
+
+
 def _collect_sinks(tm: TrustMap, body: str, tag: str, page_host: str) -> None:
     """Hidden iframes, open message listeners, external POSTs, dynamic exec.
 
@@ -287,8 +407,7 @@ def _collect_sinks(tm: TrustMap, body: str, tag: str, page_host: str) -> None:
     for m in _MESSAGE_LISTENER.finditer(body):
         if not _IS_PAGE_LISTENER(m):
             continue  # socket/port/worker plumbing, not reachable cross-origin
-        window = body[max(0, m.start() - 200) : m.end() + 600]
-        if not _ORIGIN_CHECK.search(window):
+        if not _listener_is_gated(body, m):
             tm.sinks.append(
                 _sref(
                     "sink.postmessage_listener",
