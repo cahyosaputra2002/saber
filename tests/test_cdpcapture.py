@@ -832,6 +832,24 @@ def test_response_arriving_before_the_request_is_not_lost() -> None:
     assert core.records["r1"].status == 200
 
 
+def test_extra_info_header_wins_case_insensitively() -> None:
+    """requestWillBeSent and extraInfo use different casing; a naive update
+    leaves both (`Content-Type` AND `content-type`). The network-stack
+    (extraInfo) value is the final one the browser sent, so it must win and
+    the duplicate must go."""
+    from saber.plugins.cdpcapture import CdpCaptureCore
+
+    core = CdpCaptureCore()
+    core.on_event(
+        ev_request("r1", "https://api.wing.com/x", "POST", {"Content-Type": "a"})
+    )
+    core.on_event(ev_extra("r1", {"content-type": "b"}))
+
+    rec = core.records["r1"]
+    assert [k for k in rec.headers if k.lower() == "content-type"] == ["content-type"]
+    assert rec.headers["content-type"] == "b"
+
+
 def test_collect_keeps_a_cookie_from_an_out_of_order_extra_info() -> None:
     from saber.plugins.cdpcapture import CdpCaptureCore
 

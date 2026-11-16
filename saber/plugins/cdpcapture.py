@@ -291,7 +291,16 @@ class CdpCaptureCore:
         self._pending_status: dict[str, Any] = {}
 
     def _merge_extra(self, rec: _Rec, headers: Mapping[str, Any]) -> None:
-        rec.headers.update(headers)
+        # extraInfo carries the FINAL headers the network stack sent, and it
+        # spells them lower-case while requestWillBeSent uses the renderer's
+        # casing. Merge case-insensitively so the extraInfo value wins and the
+        # two casings do not both survive into the capture.
+        for name, value in headers.items():
+            for existing in [
+                k for k in rec.headers if k.lower() == (name or "").lower()
+            ]:
+                del rec.headers[existing]
+            rec.headers[name] = value
         if any((k or "").lower() == "cookie" for k in headers):
             rec.extra_cookie = True
 
