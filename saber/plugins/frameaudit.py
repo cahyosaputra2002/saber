@@ -828,6 +828,40 @@ class FrameauditPlugin(SaberPlugin):
                 )
                 continue
 
+            if 300 <= resp.status < 400:
+                # A 3xx means the hop was NOT followed — the scope guard
+                # refused a target outside the allowlist, or the server sent
+                # no usable Location. There is no page to judge: a redirect
+                # carries none of the destination's headers, so a framing
+                # verdict here would be invented. Audit the hop, judge nothing.
+                location = ""
+                for k, v in resp.headers.items():
+                    if k.lower() == "location":
+                        location = v
+                        break
+                ctx.evidence.audit(
+                    actor=self.name,
+                    action="frameaudit.redirect_not_followed",
+                    target=target,
+                    detail={
+                        "url": url,
+                        "status": resp.status,
+                        "location": location,
+                        "requests": 1,
+                    },
+                )
+                results.append(
+                    {
+                        "target": target,
+                        "findings": [],
+                        "classification": {},
+                        "requests": 1,
+                        "error": f"redirect not followed (HTTP {resp.status})",
+                        "redirect": location,
+                    }
+                )
+                continue
+
             classification, intel = _classify(resp)
             action = self._assess(ctx, target, url, classification)
             findings = self._findings(ctx, target, classification, intel, action)

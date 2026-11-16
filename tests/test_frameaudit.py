@@ -844,3 +844,48 @@ def test_real_cdp_assessor_survives_a_wire_error() -> None:
     assessor = RealCdpActionAssessor(wire=DeadWire(), settle_sec=0)
     with pytest.raises(RuntimeError, match="websocket closed"):
         assessor.assess(PAGE)
+
+
+# ------------------------------------------------------ unfollowed redirect
+#
+# The redirect scope guard (core/registry._guard_redirects) stops a hop the
+# allowlist does not cover and surfaces the 3xx. A 3xx response carries none
+# of the destination's headers, so judging it would fabricate a verdict —
+# "frameable" on a redirect is exactly the false claim the Doktrin forbids.
+
+
+def test_redirect_response_is_not_judged(ctx: ModuleContext) -> None:
+    """An unfollowed redirect is 'no page to judge', not a clickjacking
+    candidate: no framing verdict, no finding, and the hop is audited."""
+    out, http = _run(
+        ctx,
+        pages={
+            PAGE: _page(
+                302,
+                "",
+                {"Location": "http://out-of-scope.test/x"},
+            )
+        },
+    )
+    res = out["results"][0]
+
+    assert res["classification"] == {}
+    assert res["findings"] == []
+    assert "302" in res["error"]
+    assert _titles(ctx) == []
+    audit = ctx.evidence._conn.execute(
+        "SELECT action, detail FROM audit_log WHERE action='frameaudit.redirect_not_followed'"
+    ).fetchall()
+    assert audit, "the refused hop must be auditable"
+    assert "out-of-scope.test" in audit[0][1]
+
+
+def test_redirect_without_scope_guard_still_not_judged(ctx: ModuleContext) -> None:
+    """A 301 is the same story: server-side scheme/host move, page unseen."""
+    out, _ = _run(
+        ctx,
+        pages={PAGE: _page(301, "", {"Location": "https://www2.in-scope.test/"})},
+    )
+    res = out["results"][0]
+    assert res["classification"] == {}
+    assert res["findings"] == []

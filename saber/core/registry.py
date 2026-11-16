@@ -10,6 +10,22 @@ from typing import Any
 from .plugin import ModuleContext, SaberPlugin
 
 
+def _guard_redirects(plugin: SaberPlugin, ctx: ModuleContext) -> None:
+    """Make the hard scope gate cover redirect hops, not just the target the
+    caller named. A live run on the Meta engagement followed a 302 to a host
+    absent from the allowlist — the gate is only as hard as the wire it polices.
+
+    Only the production provider is touched: an injected provider (tests, an
+    alternate transport) carries its own contract and is left alone. The
+    callback reads the current context's gate on every hop, so a re-used
+    registry singleton never answers with a stale engagement's scope."""
+    from .http import RealHttp
+
+    provider = getattr(plugin, "http", None)
+    if isinstance(provider, RealHttp):
+        provider.scope_allows = lambda url: bool(ctx.scope.check(url))
+
+
 class PluginRegistry:
     def __init__(self) -> None:
         self._plugins: dict[str, SaberPlugin] = {}
@@ -29,6 +45,7 @@ class PluginRegistry:
         plugin = self.get(name)
         if plugin is None:
             raise KeyError(f"unknown plugin: {name}")
+        _guard_redirects(plugin, ctx)
         return plugin.run(targets, ctx)
 
 

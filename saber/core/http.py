@@ -79,12 +79,41 @@ class _NoRedirectHandler(HTTPRedirectHandler):
         return None
 
 
+class _ScopeGuardedRedirectHandler(HTTPRedirectHandler):
+    """Refuse a redirect hop whose target the engagement scope does not allow.
+
+    The hard gate is evaluated per target at the call site, but a redirect is
+    a hop the caller never named. Without this, a 302 walks the toolkit to any
+    host — observed live on the Meta engagement (16 Nov 2026): freebasics.com
+    redirected to 0.freebasics.com and getsupernatural.com to
+    www.getsupernatural.com, and both were fetched while neither host was in
+    the allowlist. Returning None stops the chain, so urllib surfaces the 3xx
+    and the caller records where it was sent instead of silently landing
+    there (fail-closed, and visible in `final_url`/`error`)."""
+
+    def __init__(self, allows: "Any") -> None:
+        super().__init__()
+        self._allows = allows
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        if not self._allows(newurl):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 @dataclass
 class RealHttp:
     """Production provider: real urllib. Redirects are followed by default;
-    pass follow_redirects=False to inspect the 3xx itself (Location header)."""
+    pass follow_redirects=False to inspect the 3xx itself (Location header).
+
+    `scope_allows` is an optional callable(url) -> bool. When set, every
+    redirect hop is checked against the engagement scope before it is
+    followed: a hop the caller never named still has to be in scope. The
+    registry wires it from the live ModuleContext; tests and alternate
+    providers are left untouched."""
 
     user_agent: str = "saber/1.0 (+https://github.com/local)"
+    scope_allows: Any = None
 
     def _open(
         self,
@@ -110,7 +139,14 @@ class RealHttp:
         req = Request(url, data=data, headers=hdrs, method=method)
         try:
             if follow_redirects:
-                ctx = urlopen(req, timeout=timeout)  # nosec - trusted operator URL
+                if self.scope_allows is None:
+                    ctx = urlopen(req, timeout=timeout)  # nosec - trusted operator URL
+                else:
+                    # Every hop is a fresh target: re-check it against scope.
+                    opener = build_opener(
+                        _ScopeGuardedRedirectHandler(self.scope_allows)
+                    )
+                    ctx = opener.open(req, timeout=timeout)  # nosec - trusted operator URL
             else:
                 opener = build_opener(_NoRedirectHandler)
                 ctx = opener.open(req, timeout=timeout)  # nosec - trusted operator URL

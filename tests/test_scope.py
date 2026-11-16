@@ -29,6 +29,7 @@ def stub_resolver(host: str) -> list[str]:
     # IP literals pass through without DNS (mirrors ScopeGate._resolve behavior)
     try:
         import ipaddress
+
         ipaddress.ip_address(host)
         return [host]
     except ValueError:
@@ -52,18 +53,22 @@ def gate() -> ScopeGate:
 
 # ---------- in-scope acceptance ----------
 
-@pytest.mark.parametrize("target", [
-    "example.com",
-    "EXAMPLE.COM",        # case-insensitive
-    "example.com.",       # trailing dot
-    "https://example.com",  # scheme stripped
-    "http://example.com/path?x=1",
-    "a.scope.test",       # wildcard
-    "deep.sub.scope.test",
-    "10.10.14.1",         # CIDR in allow
-    "10.10.14.254",
-    "127.0.0.1",
-])
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "example.com",
+        "EXAMPLE.COM",  # case-insensitive
+        "example.com.",  # trailing dot
+        "https://example.com",  # scheme stripped
+        "http://example.com/path?x=1",
+        "a.scope.test",  # wildcard
+        "deep.sub.scope.test",
+        "10.10.14.1",  # CIDR in allow
+        "10.10.14.254",
+        "127.0.0.1",
+    ],
+)
 def test_allowed(gate: ScopeGate, target: str) -> None:
     d = gate.check(target)
     assert d.allowed, f"{target} should be allowed: {d.reason}"
@@ -71,14 +76,18 @@ def test_allowed(gate: ScopeGate, target: str) -> None:
 
 # ---------- out-of-scope refusal ----------
 
-@pytest.mark.parametrize("target,reason_hint", [
-    ("evil.com", "not in allow"),
-    ("notexample.com", "not in allow"),       # suffix, not subdomain — must NOT match
-    ("10.10.15.1", "not in allow"),           # adjacent range
-    ("10.10.14.5", "deny"),                   # explicit deny inside allowed CIDR
-    ("10.10.14.5:80", "deny"),                # port stripped, then denied
-    ("banned.example.com", "deny"),           # deny wins over allow
-])
+
+@pytest.mark.parametrize(
+    "target,reason_hint",
+    [
+        ("evil.com", "not in allow"),
+        ("notexample.com", "not in allow"),  # suffix, not subdomain — must NOT match
+        ("10.10.15.1", "not in allow"),  # adjacent range
+        ("10.10.14.5", "deny"),  # explicit deny inside allowed CIDR
+        ("10.10.14.5:80", "deny"),  # port stripped, then denied
+        ("banned.example.com", "deny"),  # deny wins over allow
+    ],
+)
 def test_refused(gate: ScopeGate, target: str, reason_hint: str) -> None:
     d = gate.check(target)
     assert not d.allowed, f"{target} should be refused"
@@ -98,7 +107,10 @@ def test_ip_scope_allows_any_name_in_cidr() -> None:
 def test_resolver_exception_is_default_deny() -> None:
     """A resolver that raises must never crash the caller or bypass the gate.
     Regression guard: an exception path must resolve to REFUSED, never allowed."""
-    g = ScopeGate(Scope(allow=["10.10.14.0/24"]), resolver=lambda h: (_ for _ in ()).throw(OSError("dns down")))
+    g = ScopeGate(
+        Scope(allow=["10.10.14.0/24"]),
+        resolver=lambda h: (_ for _ in ()).throw(OSError("dns down")),
+    )
     d = g.check("in-range-name.test")
     assert not d.allowed
 
@@ -110,7 +122,7 @@ def test_expand_targets_produces_every_host_in_cidr() -> None:
     assert len(hosts) == 254
     assert "10.10.14.1" in hosts
     assert "10.10.14.254" in hosts
-    assert "10.10.14.0" not in hosts    # network address excluded
+    assert "10.10.14.0" not in hosts  # network address excluded
 
 
 def test_expand_targets_skips_network_and_broadcast() -> None:
@@ -129,6 +141,7 @@ def test_expand_targets_passes_malformed_cidr_to_gate() -> None:
     through untouched and the scope gate refuses it (unresolvable host)."""
     got = ScopeGate.expand_targets(["10.10.14.0/999", "example.com"])
     assert got == ["10.10.14.0/999", "example.com"]
+
 
 def test_malformed_cidr_target_is_gated_on_its_host() -> None:
     """A malformed CIDR like 10.10.14.0/999 is not a network, so it is not
@@ -160,20 +173,24 @@ def test_expanded_hosts_still_respect_deny_list() -> None:
 
 # ---------- hostile / malformed input must never bypass ----------
 
-@pytest.mark.parametrize("bad", [
-    "",
-    "   ",
-    None,
-    12345,                  # non-string
-    "...",                  # not a host
-    "http://",              # scheme only
-    ":::",                  # broken IPv6
-    "exa mple.com",         # space inside
-    "%00.example.com",      # null byte
-    "example.com@evil.com", # userinfo trick — must resolve evil.com, not example.com
-    "evil.com/example.com", # path trick
-    "http://example.com@evil.com/",  # allowed name as userinfo on denied host
-])
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "   ",
+        None,
+        12345,  # non-string
+        "...",  # not a host
+        "http://",  # scheme only
+        ":::",  # broken IPv6
+        "exa mple.com",  # space inside
+        "%00.example.com",  # null byte
+        "example.com@evil.com",  # userinfo trick — must resolve evil.com, not example.com
+        "evil.com/example.com",  # path trick
+        "http://example.com@evil.com/",  # allowed name as userinfo on denied host
+    ],
+)
 def test_hostile_input_refused(gate: ScopeGate, bad) -> None:
     """Anything malformed or unresolvable is REFUSED, never allowed."""
     try:
@@ -182,6 +199,7 @@ def test_hostile_input_refused(gate: ScopeGate, bad) -> None:
         return  # raising on hostile input is also acceptable-and-safe
     assert not d.allowed, f"hostile input {bad!r} must not be allowed"
 
+
 def test_unresolvable_host_refused(gate: ScopeGate) -> None:
     d = gate.check("nonexistent.invalid")
     assert not d.allowed
@@ -189,11 +207,14 @@ def test_unresolvable_host_refused(gate: ScopeGate) -> None:
 
 
 def test_deny_beats_allow() -> None:
-    g = ScopeGate(Scope(allow=["example.com"], deny=["example.com"]), resolver=stub_resolver)
+    g = ScopeGate(
+        Scope(allow=["example.com"], deny=["example.com"]), resolver=stub_resolver
+    )
     assert not g.check("example.com")
 
 
 # ---------- scope file loading ----------
+
 
 def test_scope_file_roundtrip(tmp_path) -> None:
     p = tmp_path / "scope.yaml"
@@ -214,3 +235,83 @@ def test_scope_file_wrong_type_raises(tmp_path) -> None:
     p.write_text("- just\n- a\n- list\n", encoding="utf-8")
     with pytest.raises(ValueError):
         Scope.from_file(p)
+
+
+# ------------------------------------------------- redirect scope enforcement
+#
+# The hard gate is checked per target at the call site, but a redirect is a
+# hop the caller never named. Observed live on the Meta engagement (16 Nov
+# 2026): freebasics.com -> 0.freebasics.com and getsupernatural.com ->
+# www.getsupernatural.com, both fetched while neither host was in the
+# allowlist. The gate must cover redirects too, or "hard" is a claim.
+
+
+def test_redirect_handler_refuses_an_out_of_scope_hop() -> None:
+    from urllib.request import Request
+
+    from saber.core.http import _ScopeGuardedRedirectHandler
+
+    handler = _ScopeGuardedRedirectHandler(lambda url: "in-scope.test" in url)
+    req = Request("http://in-scope.test/")
+    assert (
+        handler.redirect_request(req, None, 302, "Found", {}, "http://evil.test/x")
+        is None
+    )
+    assert (
+        handler.redirect_request(req, None, 302, "Found", {}, "http://in-scope.test/y")
+        is not None
+    )
+
+
+class _StubPlugin:
+    def __init__(self, http, name: str = "stub") -> None:
+        self.http = http
+        self.name = name
+
+    def run(self, targets, ctx):  # noqa: ANN001, ANN201
+        return {"module": self.name, "results": []}
+
+
+def _stub_ctx(tmp_path):  # noqa: ANN001, ANN202
+    from saber.core import EvidenceStore, ModuleContext
+    from saber.core.config import GuardrailConfig
+
+    gate = ScopeGate(
+        Scope(allow=["in-scope.test"], deny=[]),
+        resolver=lambda host: ["10.10.14.10"] if host == "in-scope.test" else [],
+    )
+    return ModuleContext(
+        scope=gate,
+        evidence=EvidenceStore(tmp_path / "t.db"),
+        config=GuardrailConfig(),
+    )
+
+
+def test_registry_wires_the_redirect_guard_onto_the_real_provider(tmp_path) -> None:
+    from saber.core.http import RealHttp
+    from saber.core.registry import PluginRegistry
+
+    provider = RealHttp()
+    reg = PluginRegistry()
+    reg.register(_StubPlugin(provider))
+    reg.run("stub", ["in-scope.test"], _stub_ctx(tmp_path))
+
+    assert provider.scope_allows is not None
+    assert provider.scope_allows("http://in-scope.test/a") is True
+    assert provider.scope_allows("http://evil.test/a") is False
+
+
+def test_registry_leaves_an_injected_provider_alone(tmp_path) -> None:
+    """A test/alternate provider carries its own contract; the registry must
+    not graft a scope callback onto something that is not RealHttp."""
+    from saber.core.registry import PluginRegistry
+
+    class FakeProvider:
+        pass
+
+    fake = FakeProvider()
+    reg = PluginRegistry()
+    reg.register(_StubPlugin(fake))
+    reg.run("stub", ["in-scope.test"], _stub_ctx(tmp_path))
+
+    assert not hasattr(fake, "scope_allows")
