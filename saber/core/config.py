@@ -224,6 +224,8 @@ DEFAULT_CONFIG = {
         # sink yang hanya merespon interaksi bisa dibuktikan.
         "deepdiver": {
             "timeout_sec": 30,
+            "max_bundles": 8,
+            "passive": False,
             "reproduce": False,
             "cdp_port": 9223,
             "victim_js": {},
@@ -459,6 +461,13 @@ class GuardrailConfig:
     # Mirrors the collector stage: one page GET + one GET per in-scope
     # script src; the extraction stages add no requests.
     deepdiver_timeout_sec: int = 30
+    # Collector cap per target: a script-heavy page must not turn a passive
+    # audit into a crawl. Mirrors the plugin's constructor default (8) so the
+    # value an engagement writes in saber.yaml is the value that applies.
+    deepdiver_max_bundles: int = 8
+    # Operator's hard guarantee that no live browser page load happens: when
+    # true the reproducer is off regardless of deepdiver_reproduce.
+    deepdiver_passive: bool = False
     # Fase 2d: opt-in runtime chain reproduction via CDP. Off by default:
     # it drives a live browser page load (one per chain). cdp_port targets
     # the operator's dedicated test Chrome.
@@ -1097,6 +1106,18 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
         deepdiver_timeout_sec=int(
             deepdiver_mod.get(
                 "timeout_sec", DEFAULT_CONFIG["modules"]["deepdiver"]["timeout_sec"]
+            )
+        ),
+        deepdiver_max_bundles=int(
+            deepdiver_mod.get(
+                "max_bundles",
+                DEFAULT_CONFIG["modules"]["deepdiver"]["max_bundles"],
+            )
+        ),
+        deepdiver_passive=bool(
+            deepdiver_mod.get(
+                "passive",
+                DEFAULT_CONFIG["modules"]["deepdiver"]["passive"],
             )
         ),
         deepdiver_reproduce=bool(

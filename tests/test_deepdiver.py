@@ -1970,3 +1970,72 @@ def test_registered_in_registry() -> None:
 
     assert "deepdiver" in registry.names()
     assert registry.get("deepdiver").risk_level == "passive"
+
+
+# --------------------------------------- config plumbing: max_bundles / passive
+#
+# The Meta engagement wrote `deepdiver: {max_bundles: 5, passive: true}` in
+# saber.yaml and BOTH keys were silently ignored: the collector kept its
+# constructor default (8 bundles were collected under a stated cap of 5) and
+# passivity was decided by `reproduce` alone. A key that parses but never
+# reaches the object is a false contract — the class already recorded as
+# config-yaml-silent-ignore / config-field-cli-hardcode-kontrak-palsu.
+
+FIVE_SCRIPTS_HTML = (
+    "<!DOCTYPE html><html><head>"
+    + "".join(f'<script src="/s/{i}.js"></script>' for i in range(5))
+    + "</head><body></body></html>"
+)
+
+
+def _bundle_pages() -> dict[str, tuple[int, str]]:
+    pages: dict[str, tuple[int, str]] = {PAGE: (200, FIVE_SCRIPTS_HTML)}
+    for i in range(5):
+        pages[f"{BASE}/s/{i}.js"] = (200, f"var i={i};")
+    return pages
+
+
+def test_max_bundles_flows_from_config(ctx: ModuleContext) -> None:
+    """saber.yaml's `max_bundles` must actually bound the collector."""
+    from dataclasses import replace
+
+    ctx.config = replace(ctx.config, deepdiver_max_bundles=2)
+    out, _ = _run(ctx, pages=_bundle_pages())
+
+    assert len(out["results"][0]["bundles"]) == 2
+
+
+def test_max_bundles_constructor_still_wins_over_config(ctx: ModuleContext) -> None:
+    """An explicit constructor arg is a deliberate override, not a default."""
+    from dataclasses import replace
+
+    ctx.config = replace(ctx.config, deepdiver_max_bundles=1)
+    out, _ = _run(ctx, pages=_bundle_pages(), max_bundles=4)
+
+    assert len(out["results"][0]["bundles"]) == 4
+
+
+def test_passive_config_forces_the_reproducer_off(ctx: ModuleContext) -> None:
+    """`passive: true` is the operator's hard guarantee: no live browser page
+    load, even when `reproduce` is switched on."""
+    from dataclasses import replace
+
+    plugin = DeepdiverPlugin(http=FakeHttp())
+    ctx.config = replace(ctx.config, deepdiver_reproduce=True, deepdiver_passive=True)
+
+    assert plugin._reproducer_for(ctx) is None
+
+
+def test_load_config_forwards_the_cap_and_passive(tmp_path: Path) -> None:
+    """Guard the yaml -> GuardrailConfig step: the keys must survive parsing."""
+    from saber.core.config import load_config
+
+    cfg_file = tmp_path / "saber.yaml"
+    cfg_file.write_text(
+        "modules:\n  deepdiver:\n    max_bundles: 3\n    passive: true\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_file)
+
+    assert cfg.deepdiver_max_bundles == 3
+    assert cfg.deepdiver_passive is True

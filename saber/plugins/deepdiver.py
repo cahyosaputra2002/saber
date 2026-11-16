@@ -957,22 +957,29 @@ class DeepdiverPlugin(SaberPlugin):
         self,
         timeout_sec: Any = _UNSET,
         http: HttpProvider | None = None,
-        max_bundles: int = 8,
+        max_bundles: Any = _UNSET,
         reproducer: Any = None,
     ) -> None:
-        """`timeout_sec` falls back to GuardrailConfig.deepdiver_timeout_sec
-        unless set here (bundle bodies can be megabytes, hence 30s).
-        `reproducer` (CdpReproducer) wins over config when injected."""
+        """`timeout_sec` and `max_bundles` fall back to GuardrailConfig unless
+        set here (bundle bodies can be megabytes, hence 30s; the bundle cap is
+        what saber.yaml's `max_bundles` writes). `reproducer` (CdpReproducer)
+        wins over config when injected."""
         self._explicit = timeout_sec is not self._UNSET
+        self._explicit_max_bundles = max_bundles is not self._UNSET
         self.timeout_sec = 30 if timeout_sec is self._UNSET else int(timeout_sec)
         self.http: HttpProvider = http if http is not None else RealHttp()
-        self.max_bundles = max_bundles
+        self.max_bundles = 8 if max_bundles is self._UNSET else int(max_bundles)
         self._reproducer = reproducer
 
     def _reproducer_for(self, ctx: ModuleContext) -> Any | None:
         """Which reproducer applies on this run, if any. Explicit injection
         wins over config, exactly like frameaudit's assessor; with neither
-        it stays off -- reproduction drives a live browser page load."""
+        it stays off -- reproduction drives a live browser page load.
+
+        `deepdiver_passive: true` is an operator guarantee that outranks
+        `reproduce`: a run that promised to stay passive never loads a page."""
+        if getattr(ctx.config, "deepdiver_passive", False):
+            return None
         if self._reproducer is not None:
             return self._reproducer
         if ctx.config.deepdiver_reproduce:
@@ -1025,6 +1032,8 @@ class DeepdiverPlugin(SaberPlugin):
     def run(self, targets: list[str], ctx: ModuleContext) -> dict[str, Any]:
         if not self._explicit:
             self.timeout_sec = ctx.config.deepdiver_timeout_sec
+        if not self._explicit_max_bundles:
+            self.max_bundles = ctx.config.deepdiver_max_bundles
         results: list[dict[str, Any]] = []
         for target in targets:
             res = self._run_one(ctx, target)
