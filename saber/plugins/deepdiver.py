@@ -1291,6 +1291,31 @@ class DeepdiverPlugin(SaberPlugin):
                 "requests": 0,
             }
 
+        # The wire that fetched the page may have landed somewhere else: the
+        # browser source navigates a real tab, so redirects are followed where
+        # the HTTP guard cannot see them. The landing URL must pass the hard
+        # gate before anything is collected FROM it (live: facebook.com landed
+        # on www.facebook.com while only the apex was allowlisted).
+        landing = ctx.scope.check(resp.url or url)
+        if not landing.allowed:
+            ctx.evidence.audit(
+                actor=self.name,
+                action="deepdiver.redirect_out_of_scope",
+                target=target,
+                detail={"url": url, "landed_on": resp.url, "reason": landing.reason},
+            )
+            return {
+                "target": target,
+                "url": url,
+                "bundles": [],
+                "bundle_errors": [],
+                "findings": [],
+                "error": (
+                    f"landing outside scope refused: {resp.url} ({landing.reason})"
+                ),
+                "requests": 1,
+            }
+
         base = resp.url or url
         collector = _ScriptCollector()
         collector.feed(resp.body or "")

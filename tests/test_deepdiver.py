@@ -691,6 +691,51 @@ def test_window_getEventListener_is_a_page_sink() -> None:
     assert rows
 
 
+def test_out_of_scope_landing_is_refused(ctx: ModuleContext) -> None:
+    """A browser navigation follows redirects the HTTP guard never sees (live:
+    surfacing on `www.` hosts while only the apex was allowlisted). The landing
+    URL must pass the hard gate before anything is collected from it."""
+    from saber.plugins.deepdiver import Fetched
+
+    class RedirectingSource:
+        def page(self, url: str) -> Fetched:
+            return Fetched(
+                200,
+                "http://evil.test/",
+                "<html><script src='/b.js'></script></html>",
+            )
+
+        def body(self, url: str) -> Fetched:
+            raise AssertionError("must not collect from an out-of-scope landing")
+
+    plugin = DeepdiverPlugin(http=FakeHttp(), source=RedirectingSource())
+    out = plugin.run([PAGE], ctx)
+
+    res = out["results"][0]
+    assert res["bundles"] == []
+    assert "scope" in str(res.get("error", "")).lower()
+    assert "deepdiver.redirect_out_of_scope" in _audit_actions(ctx)
+
+
+def test_in_scope_landing_still_collects(ctx: ModuleContext) -> None:
+    """The complement: an in-scope landing (the normal case) is unaffected."""
+    from saber.plugins.deepdiver import Fetched
+
+    class SameHostSource:
+        def page(self, url: str) -> Fetched:
+            return Fetched(
+                200, f"{BASE}/", "<html><script src='/b.js'></script></html>"
+            )
+
+        def body(self, url: str) -> Fetched:
+            return Fetched(200, url, "var x=1;")
+
+    plugin = DeepdiverPlugin(http=FakeHttp(), source=SameHostSource())
+    out = plugin.run([PAGE], ctx)
+
+    assert len(out["results"][0]["bundles"]) == 1
+
+
 def test_angular_path_route_normalized_to_leading_slash() -> None:
     """Angular route config writes `path:"check"` with NO leading slash;
     the route must land in the map as the public `/check` the composer
