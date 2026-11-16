@@ -309,6 +309,9 @@ DEFAULT_CONFIG = {
             # RPC would set ["x-csrftoken"] / ["fb_dtsg"].
             "auth_headers": ["authorization"],
             "auth_body_fields": [],
+            # opt-in: read the response body ONLY to a boolean (JSON error
+            # envelope?) so a 200-with-errors API is not read as execution
+            "detect_error_envelope": False,
         },
         # --- cdpcapture (authenticated request harvesting from a live ---
         # operator session; born from the VRP engagement Tahap 1) -------
@@ -552,6 +555,8 @@ class GuardrailConfig:
     # auth surface the attacker-shaped deltas strip (see build_request)
     sessionrpc_auth_headers: list = field(default_factory=lambda: ["authorization"])
     sessionrpc_auth_body_fields: list = field(default_factory=list)
+    # opt-in error-envelope detection (body read to a boolean only)
+    sessionrpc_detect_error_envelope: bool = False
     # --- cdpcapture (browser session capture via Chrome DevTools Protocol) --
     # Mirror of DEFAULT_CONFIG["modules"]["cdpcapture"]; load_config maps
     # yaml into these. outdir stays "" by default: captures hold live
@@ -1373,6 +1378,12 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
             sessionrpc_mod.get(
                 "auth_body_fields",
                 DEFAULT_CONFIG["modules"]["sessionrpc"]["auth_body_fields"],
+            )
+        ),
+        sessionrpc_detect_error_envelope=bool(
+            sessionrpc_mod.get(
+                "detect_error_envelope",
+                DEFAULT_CONFIG["modules"]["sessionrpc"]["detect_error_envelope"],
             )
         ),
         cdpcapture_pages=list(

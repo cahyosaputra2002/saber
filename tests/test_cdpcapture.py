@@ -794,3 +794,51 @@ def test_auth_headers_default_is_authorization() -> None:
     from saber.core.config import load_config
 
     assert load_config(None).cdpcapture_auth_headers == ["authorization"]
+
+
+# ---------- out-of-order CDP events (faithful capture) ---------------------
+#
+# CDP gives no ordering guarantee between requestWillBeSent and
+# requestWillBeSentExtraInfo ("there is no guarantee whether ... will be
+# fired first"). Measured on the Meta engagement: 14 of 67 extraInfo events
+# arrived FIRST. The collector dropped those (record not created yet), losing
+# the network-stack headers — Origin, Sec-Fetch-*, Accept — so every capture
+# replayed as a foreign request: the verbatim replay failed live ("Permintaan
+# Anda tidak dapat diproses") until those headers were restored by hand.
+# 67 events, 38 carried a cookie: the drop silently forced cookie synthesis.
+
+
+def test_extra_info_arriving_before_the_request_is_not_lost() -> None:
+    from saber.plugins.cdpcapture import CdpCaptureCore
+
+    core = CdpCaptureCore()
+    core.on_event(ev_extra("r1", {"Cookie": "c=1", "Sec-Fetch-Site": "same-origin"}))
+    core.on_event(ev_request("r1", "https://api.wing.com/x", "POST", {"Accept": "*/*"}))
+
+    rec = core.records["r1"]
+    assert rec.headers["Cookie"] == "c=1"
+    assert rec.headers["Sec-Fetch-Site"] == "same-origin"
+    assert rec.headers["Accept"] == "*/*"
+    assert rec.extra_cookie is True
+
+
+def test_response_arriving_before_the_request_is_not_lost() -> None:
+    from saber.plugins.cdpcapture import CdpCaptureCore
+
+    core = CdpCaptureCore()
+    core.on_event(ev_response("r1", 200))
+    core.on_event(ev_request("r1", "https://api.wing.com/x", "POST", {}))
+
+    assert core.records["r1"].status == 200
+
+
+def test_collect_keeps_a_cookie_from_an_out_of_order_extra_info() -> None:
+    from saber.plugins.cdpcapture import CdpCaptureCore
+
+    core = CdpCaptureCore()
+    core.on_event(ev_extra("r1", {"Cookie": "c=1", "X-Fb-Friendly-Name": "Q"}))
+    core.on_event(ev_request("r1", "https://api.wing.com/graphql/", "POST", {}))
+
+    out = core.collect(["api.wing.com"], 5, [], auth_headers=["x-fb-friendly-name"])
+    assert len(out) == 1
+    assert out[0].extra_cookie is True  # real cookie, not synthesized

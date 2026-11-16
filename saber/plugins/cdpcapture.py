@@ -280,10 +280,25 @@ class CdpCaptureCore:
 
     def __init__(self) -> None:
         self.records: dict[str, _Rec] = {}
+        # CDP gives NO ordering guarantee between requestWillBeSent and its
+        # requestWillBeSentExtraInfo / responseReceived siblings — measured on
+        # the Meta engagement: 14 of 67 extraInfo events arrived FIRST. Dropping
+        # those lost the network-stack headers (Cookie, Origin, Sec-Fetch-*,
+        # Accept), so every capture replayed as a foreign request (the verbatim
+        # replay failed live until the headers were restored by hand). Buffer
+        # the early ones and apply them when the request record is created.
+        self._pending_extra: dict[str, dict] = {}
+        self._pending_status: dict[str, Any] = {}
+
+    def _merge_extra(self, rec: _Rec, headers: Mapping[str, Any]) -> None:
+        rec.headers.update(headers)
+        if any((k or "").lower() == "cookie" for k in headers):
+            rec.extra_cookie = True
 
     def on_event(self, msg: dict) -> None:
         method = msg.get("method", "")
         params = msg.get("params", {})
+        rid = params.get("requestId", "")
         if method == "Network.requestWillBeSent":
             req = params.get("request", {})
             rec = _Rec(
@@ -292,21 +307,26 @@ class CdpCaptureCore:
                 headers=dict(req.get("headers", {})),
                 postData=req.get("postData"),
             )
-            self.records[params.get("requestId", "")] = rec
+            early = self._pending_extra.pop(rid, None)
+            if early is not None:
+                self._merge_extra(rec, early)
+            if rid in self._pending_status:
+                rec.status = self._pending_status.pop(rid)
+            self.records[rid] = rec
         elif method == "Network.requestWillBeSentExtraInfo":
-            rid = params.get("requestId", "")
+            headers = params.get("headers", {})
             rec = self.records.get(rid)
             if rec is None:
+                self._pending_extra[rid] = headers  # order not guaranteed
                 return
-            headers = params.get("headers", {})
-            rec.headers.update(headers)
-            if any((k or "").lower() == "cookie" for k in headers):
-                rec.extra_cookie = True
+            self._merge_extra(rec, headers)
         elif method == "Network.responseReceived":
-            rid = params.get("requestId", "")
+            status = (params.get("response") or {}).get("status")
             rec = self.records.get(rid)
-            if rec is not None:
-                rec.status = (params.get("response") or {}).get("status")
+            if rec is None:
+                self._pending_status[rid] = status
+                return
+            rec.status = status
 
     def collect(
         self,

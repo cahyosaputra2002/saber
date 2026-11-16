@@ -1022,3 +1022,67 @@ def test_auth_surface_defaults_preserve_google_chain() -> None:
     cfg = load_config(None)
     assert cfg.sessionrpc_auth_headers == ["authorization"]
     assert cfg.sessionrpc_auth_body_fields == []
+
+
+# ---------- error-envelope awareness (status is not enough) ----------------
+#
+# /api/graphql/ answers HTTP 200 even when the body is an error envelope
+# ("errors", no "data"). Classifying from status alone flagged a Meta replay
+# as `csrf_executable` on nothing but a 200 (field: valid, attacker and
+# attacker_nocookie all returned 200 with errors; the verbatim replay itself
+# had failed). The body is read ONLY to derive booleans — never recorded.
+
+
+def test_body_shape_detects_a_graphql_error_envelope() -> None:
+    from saber.plugins.sessionrpc import looks_like_error_envelope
+
+    assert looks_like_error_envelope(
+        '{"errors":[{"message":"x"}],"errorSummary":"bad"}'
+    )
+    assert looks_like_error_envelope('{"errorSummary":"Maaf, ada masalah"}')
+    assert not looks_like_error_envelope('{"data":{"node":{"id":"1"}}}')
+    # a GraphQL partial success still carries data -> not an envelope
+    assert not looks_like_error_envelope('{"data":null,"errors":[{"message":"x"}]}')
+    # non-JSON bodies are unknown, never "error"
+    assert not looks_like_error_envelope("<html>403</html>")
+    assert not looks_like_error_envelope("")
+
+
+def test_classify_attacker_200_with_error_envelope_is_not_executable() -> None:
+    """Status 200 from a GraphQL error envelope must not read as execution."""
+    c = classify(
+        "attacker", 200, {}, DEFAULT_EVIL_ORIGIN, "POST", [], error_envelope=True
+    )
+    assert c.csrf_executable is False
+    assert c.cookie_only_auth is False
+    assert c.auth_enforced is True  # the server rejected it
+
+
+def test_classify_attacker_200_with_real_data_is_executable() -> None:
+    c = classify(
+        "attacker", 200, {}, DEFAULT_EVIL_ORIGIN, "POST", [], error_envelope=False
+    )
+    assert c.csrf_executable is True
+
+
+def test_classify_default_keeps_status_only_behaviour() -> None:
+    """error_envelope=None (the default) keeps the Google-chain verdict."""
+    c = classify("attacker", 200, {}, DEFAULT_EVIL_ORIGIN, "POST", [])
+    assert c.csrf_executable is True
+
+
+def test_config_error_envelope_flag_reaches_the_plugin(tmp_path) -> None:
+    from saber.core.config import load_config
+
+    cfgfile = tmp_path / "eng.yaml"
+    cfgfile.write_text(
+        "modules:\n  sessionrpc:\n    detect_error_envelope: true\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(cfgfile)
+    assert cfg.sessionrpc_detect_error_envelope is True
+    ctx = make_ctx(tmp_path, ["*.wing.com"], config=cfg)
+    plugin = SessionRpcPlugin()
+    plugin._apply_config(ctx)
+    assert plugin.detect_error_envelope is True
+    assert load_config(None).sessionrpc_detect_error_envelope is False

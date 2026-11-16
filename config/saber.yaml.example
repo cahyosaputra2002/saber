@@ -391,6 +391,10 @@ modules:
     # and ["fb_dtsg"].
     sessionrpc_auth_headers: ["authorization"]
     sessionrpc_auth_body_fields: []
+    # opt-in: read the response body to a BOOLEAN only (is it a JSON error
+    # envelope — "errors" without "data"?) so a GraphQL 200-with-errors is
+    # not read as execution. Body content is never recorded.
+    sessionrpc_detect_error_envelope: false
 
   # --- CDP browser capture (phase 7) ---------------------------------------
   # Harvests replayable AUTHENTICATED requests (https + mutating verb +

@@ -456,6 +456,26 @@ def cors_headers(headers: Mapping[str, str]) -> dict[str, str]:
     }
 
 
+def looks_like_error_envelope(body: str) -> bool:
+    """True when a response body is a JSON error envelope, not a success.
+
+    A GraphQL endpoint answers HTTP 200 even for errors (`{"errors":[...]}`
+    with no `data`), so status alone cannot tell "executed" from "rejected":
+    on the Meta engagement the valid, attacker AND no-cookie replays all came
+    back 200-with-errors. This reads the body ONLY to derive a boolean — the
+    body is never recorded — and treats a partial success (`"data"` present,
+    even null) as NOT an envelope. A body with neither key is unknown and
+    returns False, so the default Google-chain verdict is untouched.
+    """
+    if not body:
+        return False
+    has_errors = bool(re.search(r'["\']errors["\']\s*:', body)) or (
+        "errorSummary" in body
+    )
+    has_data = bool(re.search(r'["\']data["\']\s*:', body))
+    return has_errors and not has_data
+
+
 @dataclass
 class Classification:
     origin_reflected: bool = False
@@ -466,6 +486,7 @@ class Classification:
     methods_unrestricted: bool = False
     misconfig_chain: bool = False
     csrf_executable: bool = False
+    error_envelope: bool = False
     summary: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -479,6 +500,7 @@ def classify(
     evil_origin: str,
     capture_method: str,
     requested_headers: list[str],
+    error_envelope: bool | None = None,
 ) -> Classification:
     """Verdict engine. Pure: status + CORS headers in, flags out.
 
@@ -508,11 +530,16 @@ def classify(
         c.origin_reflected = bool(allow_origin) and allow_origin == evil_origin
     c.credentials_allowed = allow_credentials.lower() == "true"
 
+    # A 2xx only counts as "accepted" when the body is not an error envelope
+    # (error_envelope is None by default -> status-only, the Google chain).
+    rejected = error_envelope is True
+    c.error_envelope = rejected
+    two_xx_ok = 200 <= status < 300 and not rejected
     if mode in ("authstrip", "attacker", "orignull"):
-        c.cookie_only_auth = 200 <= status < 300
-        c.auth_enforced = status in (401, 403)
-    if mode in ("attacker", "orignull") and 200 <= status < 300:
-        c.csrf_executable = True
+        c.cookie_only_auth = two_xx_ok
+        c.auth_enforced = status in (401, 403) or (200 <= status < 300 and rejected)
+    if mode in ("attacker", "orignull"):
+        c.csrf_executable = two_xx_ok
 
     if mode == "preflight":
         methods = {m.strip().lower() for m in allow_methods.split(",") if m.strip()}
@@ -552,6 +579,8 @@ def classify(
         parts.append("cookie-only auth accepted (auth header not enforced)")
     if c.auth_enforced:
         parts.append("auth enforced")
+    if c.error_envelope:
+        parts.append("response is a JSON error envelope (200 != executed)")
     if c.preflight_approved:
         parts.append("preflight approves attacker origin")
     if c.methods_unrestricted:
@@ -596,6 +625,7 @@ class SessionRpcPlugin(SaberPlugin):
         captures_dir: str = DEFAULT_CAPTURES_DIR,
         auth_headers: list[str] | None = None,
         auth_body_fields: list[str] | None = None,
+        detect_error_envelope: bool = False,
     ) -> None:
         """`http` injects the HTTP layer so tests never touch the network.
 
@@ -630,6 +660,8 @@ class SessionRpcPlugin(SaberPlugin):
             else list(DEFAULT_AUTH_BODY_FIELDS)
         )
         self._explicit_auth_body_fields = auth_body_fields is not None
+        self.detect_error_envelope = detect_error_envelope
+        self._explicit_detect_error_envelope = detect_error_envelope is not False
 
     # ---------- config ----------
 
@@ -652,6 +684,8 @@ class SessionRpcPlugin(SaberPlugin):
             self.auth_headers = list(cfg.sessionrpc_auth_headers)
         if not self._explicit_auth_body_fields:
             self.auth_body_fields = list(cfg.sessionrpc_auth_body_fields)
+        if not self._explicit_detect_error_envelope:
+            self.detect_error_envelope = cfg.sessionrpc_detect_error_envelope
 
     # ---------- main ----------
 
@@ -750,6 +784,13 @@ class SessionRpcPlugin(SaberPlugin):
                 )
                 sent += 1
                 cors = cors_headers(resp.headers or {})
+                # opt-in: read the body ONLY to a boolean (is this a JSON error
+                # envelope?), so a 200-with-errors is not misread as execution
+                envelope = (
+                    looks_like_error_envelope(resp.body)
+                    if self.detect_error_envelope
+                    else None
+                )
                 verdict = classify(
                     mode,
                     resp.status,
@@ -757,6 +798,7 @@ class SessionRpcPlugin(SaberPlugin):
                     self.evil_origin,
                     cap.method,
                     preflight_requested_headers(cap.headers),
+                    envelope,
                 )
                 ctx.evidence.audit(
                     actor=self.name,

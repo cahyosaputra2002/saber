@@ -966,6 +966,10 @@ berbasis host; simpan capture di luar repo karena berisi sesi),
 permukaan auth, ditanggalkan delta attacker-shaped) dan
 `sessionrpc_auth_body_fields` (`[]` — field urlencoded yang ditanggalkan,
 mis. `["fb_dtsg"]` untuk Meta yang menaruh token anti-forgery di body).
+`sessionrpc_detect_error_envelope` (`false`) — opt-in: baca body HANYA jadi
+boolean ("apakah ini envelope error JSON: ada `errors`, tanpa `data`?") agar
+endpoint GraphQL yang membalas HTTP 200 tanpa eksekusi tidak dibaca sebagai
+eksekusi. Isi body tidak pernah direkam.
 
 ```bash
 python -m saber scan www.wing.com --modules sessionrpc --dry-run   # lihat rencana replay
