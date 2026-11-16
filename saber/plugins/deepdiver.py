@@ -24,6 +24,8 @@ report, and the collector has no opinion on that.
 
 from __future__ import annotations
 
+from functools import partial
+
 import hashlib
 import json
 import re
@@ -36,6 +38,11 @@ from urllib.parse import urljoin, urlsplit
 
 from ..core.evidence import Finding
 from ..core.http import HttpProvider, HttpResponse, RealHttp
+from ..core.jsintel import (
+    MESSAGE_LISTENER,
+    UNAMBIGUOUS_PAGE_RECEIVERS,
+    is_page_listener,
+)
 from ..core.plugin import ModuleContext, SaberPlugin
 
 
@@ -88,11 +95,15 @@ _FORM_TARGET = re.compile(r"\.target\s*=\s*[\"']([A-Za-z0-9_\-]{1,60})[\"']")
 # worker-internal plumbing lottie bundles carry (`self.onmessage=` inside
 # a Blob string, a worker proxy's `e.onmessage=`) -- those receive from
 # their own worker, never from a foreign origin, so they are not sinks.
-_MESSAGE_LISTENER = re.compile(
-    r"addEventListener\s*\(\s*[\"']message[\"']" r"|\bwindow\s*\.\s*onmessage\s*=",
-    re.IGNORECASE,
-)
-# any comparison against <name>.origin, either side of the operator
+# The receiver of `addEventListener("message")` matters too and is checked by
+# the shared `core.jsintel.is_page_listener`: field evidence on meta.ai
+# (16 Nov 2026) showed `n.addEventListener("message", r)` on a WebSocket
+# composing a phantom message-forge chain.
+_MESSAGE_LISTENER = MESSAGE_LISTENER
+_IS_PAGE_LISTENER = partial(is_page_listener, receivers=UNAMBIGUOUS_PAGE_RECEIVERS)
+# any comparison against <name>.origin, either side of the operator —
+# deliberately stricter than the shared "any .origin reference": a bare
+# mention is not validation, so this stays local to deepdiver.
 _ORIGIN_CHECK = re.compile(
     r"[A-Za-z_$][\w$]*\.origin\s*(?:!==?|===?)\s*\S"
     r"|\S\s*(?:!==?|===?)\s*[A-Za-z_$][\w$]*\.origin"
@@ -274,6 +285,8 @@ def _collect_sinks(tm: TrustMap, body: str, tag: str, page_host: str) -> None:
             )
     # open postMessage listener: never compares event.origin
     for m in _MESSAGE_LISTENER.finditer(body):
+        if not _IS_PAGE_LISTENER(m):
+            continue  # socket/port/worker plumbing, not reachable cross-origin
         window = body[max(0, m.start() - 200) : m.end() + 600]
         if not _ORIGIN_CHECK.search(window):
             tm.sinks.append(
@@ -941,6 +954,144 @@ class _ScriptCollector(HTMLParser):
                 self.srcs.append(value)
 
 
+@dataclass
+class Fetched:
+    """One fetched resource — the page or a bundle body — from any wire."""
+
+    status: int
+    url: str
+    body: str
+    error: str = ""
+
+
+class HttpBundleSource:
+    """Default source: the plugin's injectable HttpProvider, one plain GET."""
+
+    def __init__(self, http: HttpProvider, timeout_sec: float) -> None:
+        self.http = http
+        self.timeout_sec = timeout_sec
+
+    def page(self, url: str) -> Fetched:
+        resp = self.http.get(
+            url, timeout=float(self.timeout_sec), follow_redirects=True
+        )
+        return Fetched(resp.status, resp.url, resp.body or "", resp.error or "")
+
+    def body(self, url: str) -> Fetched:
+        resp = self.http.get(
+            url, timeout=float(self.timeout_sec), follow_redirects=True
+        )
+        return Fetched(resp.status, resp.url, resp.body or "", resp.error or "")
+
+
+_PAGE_DOM_JS = (
+    "({url: location.href, html: document.documentElement"
+    " ? document.documentElement.outerHTML : ''})"
+)
+
+
+def _body_js(url: str) -> str:
+    """Page-context fetch: the request carries the browser's own cookies and
+    fingerprint, which is exactly what a bot-checked origin expects.
+
+    No try/catch here on purpose — a failed fetch surfaces as CDP
+    `exceptionDetails` and is reported as an honest error. A hand-rolled
+    handler is the part that can be malformed (and was: a stray brace made
+    every bundle fail with "Missing catch or finally after try")."""
+    target = json.dumps(url)
+    return (
+        "(async()=>{const r=await fetch(" + target + ",{credentials:'include'});"
+        "const t=await r.text();return {status:r.status,text:t,url:r.url};})()"
+    )
+
+
+class BrowserBundleSource:
+    """Collect through the operator's Chrome session.
+
+    The justification is measured, not assumed (Meta engagement, 16 Nov 2026):
+    meta.ai answers 403 to a plain HTTP client while the same origin serves the
+    page and its chunks to the operator's browser — 108 scripts in the DOM, and
+    a chunk fetched from page context returned 200 / 35 463 chars. Bot
+    detection, not a missing resource, had hidden the whole trust map from the
+    passive collector.
+
+    Two CDP commands for the page (navigate + read the DOM), then one
+    page-context fetch per bundle: the same GETs a browser issues, no payloads,
+    no state change. `wire` is injectable so tests stay hermetic; the real
+    transport connects lazily on first use.
+    """
+
+    def __init__(
+        self,
+        port: int = 9223,
+        timeout: float = 30.0,
+        settle_sec: float = 3.0,
+        wire: Any = None,
+    ) -> None:
+        self.port = port
+        self.timeout = timeout
+        self.settle_sec = settle_sec
+        self._wire = wire
+
+    def _connection(self) -> Any:
+        if self._wire is None:
+            self._wire = _RealCdpWire(self.port, self.timeout)
+        return self._wire
+
+    def _evaluate(self, wire: Any, expression: str) -> dict[str, Any]:
+        res = wire.command(
+            "Runtime.evaluate",
+            {
+                "expression": expression,
+                "returnByValue": True,
+                "awaitPromise": True,
+            },
+            timeout=self.timeout,
+        )
+        if res.get("exceptionDetails"):
+            raise RuntimeError("CDP evaluate: " + str(res["exceptionDetails"])[:300])
+        value = (res.get("result") or {}).get("value")
+        if isinstance(value, dict):
+            return value
+        raise RuntimeError(
+            "CDP evaluate returned " + type(value).__name__ + ": " + repr(value)[:200]
+        )
+
+    def page(self, url: str) -> Fetched:
+        wire = self._connection()
+        try:
+            nav = wire.command("Page.navigate", {"url": url}, timeout=self.timeout)
+        except Exception as exc:
+            return Fetched(0, url, "", str(exc))
+        if nav.get("errorText"):
+            return Fetched(0, url, "", str(nav["errorText"]))
+        if self.settle_sec:
+            time.sleep(self.settle_sec)
+        try:
+            value = self._evaluate(wire, _PAGE_DOM_JS)
+        except Exception as exc:
+            return Fetched(0, url, "", str(exc))
+        if not value:
+            return Fetched(0, url, "", "empty DOM read")
+        return Fetched(200, str(value.get("url") or url), str(value.get("html") or ""))
+
+    def body(self, url: str) -> Fetched:
+        wire = self._connection()
+        try:
+            value = self._evaluate(wire, _body_js(url))
+        except Exception as exc:
+            return Fetched(0, url, "", str(exc))
+        if not value:
+            return Fetched(0, url, "", "empty fetch result")
+        if value.get("error"):
+            return Fetched(0, url, "", str(value["error"]))
+        return Fetched(
+            int(value.get("status") or 0),
+            str(value.get("url") or url),
+            str(value.get("text") or ""),
+        )
+
+
 class DeepdiverPlugin(SaberPlugin):
     """Collects in-scope JS bundles for trust-map extraction.
 
@@ -959,17 +1110,35 @@ class DeepdiverPlugin(SaberPlugin):
         http: HttpProvider | None = None,
         max_bundles: Any = _UNSET,
         reproducer: Any = None,
+        source: Any = None,
     ) -> None:
         """`timeout_sec` and `max_bundles` fall back to GuardrailConfig unless
         set here (bundle bodies can be megabytes, hence 30s; the bundle cap is
         what saber.yaml's `max_bundles` writes). `reproducer` (CdpReproducer)
-        wins over config when injected."""
+        and `source` (a bundle source) win over config when injected."""
         self._explicit = timeout_sec is not self._UNSET
         self._explicit_max_bundles = max_bundles is not self._UNSET
         self.timeout_sec = 30 if timeout_sec is self._UNSET else int(timeout_sec)
         self.http: HttpProvider = http if http is not None else RealHttp()
         self.max_bundles = 8 if max_bundles is self._UNSET else int(max_bundles)
         self._reproducer = reproducer
+        self._source_override = source
+
+    def _source(self, ctx: ModuleContext) -> Any:
+        """Where this run gets the page and its bundle bodies. An explicit
+        injection wins; otherwise the browser collector applies when the
+        engagement opted in — unless it also promised `passive`, which forbids
+        a live page load and therefore outranks the collector too."""
+        if self._source_override is not None:
+            return self._source_override
+        if getattr(ctx.config, "deepdiver_cdp_collect", False) and not getattr(
+            ctx.config, "deepdiver_passive", False
+        ):
+            return BrowserBundleSource(
+                port=ctx.config.deepdiver_cdp_port,
+                timeout=float(self.timeout_sec),
+            )
+        return HttpBundleSource(self.http, self.timeout_sec)
 
     def _reproducer_for(self, ctx: ModuleContext) -> Any | None:
         """Which reproducer applies on this run, if any. Explicit injection
@@ -1087,9 +1256,8 @@ class DeepdiverPlugin(SaberPlugin):
             },
         )
         try:
-            resp = self.http.get(
-                url, timeout=float(self.timeout_sec), follow_redirects=True
-            )
+            source = self._source(ctx)
+            resp = source.page(url)
         except Exception as exc:  # a flaky provider must not kill the run
             ctx.evidence.audit(
                 actor=self.name,
@@ -1127,7 +1295,7 @@ class DeepdiverPlugin(SaberPlugin):
         collector = _ScriptCollector()
         collector.feed(resp.body or "")
         bundles, bundle_errors = self._collect_bundles(
-            ctx, target, base, collector.srcs
+            ctx, target, base, collector.srcs, source
         )
 
         findings: list[dict[str, Any]] = []
@@ -1248,6 +1416,7 @@ class DeepdiverPlugin(SaberPlugin):
         target: str,
         base: str,
         srcs: list[str],
+        source: Any = None,
     ) -> tuple[list[Bundle], list[dict[str, Any]]]:
         """Fetch each in-scope, http(s) script src up to the per-target cap.
 
@@ -1288,9 +1457,11 @@ class DeepdiverPlugin(SaberPlugin):
                 )
                 break
             try:
-                bresp = self.http.get(
-                    abs_url, timeout=float(self.timeout_sec), follow_redirects=True
-                )
+                bresp = (
+                    source
+                    if source is not None
+                    else HttpBundleSource(self.http, self.timeout_sec)
+                ).body(abs_url)
             except Exception as exc:
                 ctx.evidence.audit(
                     actor=self.name,

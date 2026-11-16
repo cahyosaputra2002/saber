@@ -226,6 +226,7 @@ DEFAULT_CONFIG = {
             "timeout_sec": 30,
             "max_bundles": 8,
             "passive": False,
+            "cdp_collect": False,
             "reproduce": False,
             "cdp_port": 9223,
             "victim_js": {},
@@ -468,6 +469,12 @@ class GuardrailConfig:
     # Operator's hard guarantee that no live browser page load happens: when
     # true the reproducer is off regardless of deepdiver_reproduce.
     deepdiver_passive: bool = False
+    # Browser-assisted collection (opt-in): some hosts answer 403 to a plain
+    # client but serve the same page and chunks to a real browser (measured on
+    # meta.ai). When on, the page and each bundle body come from the operator's
+    # Chrome session instead of the HTTP provider. `deepdiver_passive: true`
+    # outranks it — a passive run never loads a page.
+    deepdiver_cdp_collect: bool = False
     # Fase 2d: opt-in runtime chain reproduction via CDP. Off by default:
     # it drives a live browser page load (one per chain). cdp_port targets
     # the operator's dedicated test Chrome.
@@ -1118,6 +1125,12 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
             deepdiver_mod.get(
                 "passive",
                 DEFAULT_CONFIG["modules"]["deepdiver"]["passive"],
+            )
+        ),
+        deepdiver_cdp_collect=bool(
+            deepdiver_mod.get(
+                "cdp_collect",
+                DEFAULT_CONFIG["modules"]["deepdiver"]["cdp_collect"],
             )
         ),
         deepdiver_reproduce=bool(

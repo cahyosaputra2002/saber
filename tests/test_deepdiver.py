@@ -659,6 +659,38 @@ var loader={animationPath:"assets/lottie/drone.json"};
 """
 
 
+SOCKET_LISTENER_BODY = (
+    "var n=new WebSocket(u);n.onerror=function(){};function w(){"
+    'return n.addEventListener("message",r),()=>{n.removeEventListener("message",r),n.close()}};'
+)
+
+
+def test_socket_addEventListener_is_not_a_page_sink() -> None:
+    """Field evidence (meta.ai, 16 Nov 2026): `n.addEventListener("message")`
+    on a WebSocket — the cleanup removes the listener and closes the socket —
+    composed a phantom message-forge chain. The receiver decides: only the
+    page's own globals are reachable from a foreign origin."""
+    tm = _extract(SOCKET_LISTENER_BODY)
+
+    assert "sink.postmessage_listener" not in _kinds(tm)
+
+
+def test_bare_addEventListener_is_still_a_page_sink() -> None:
+    """The complement: a bare global `addEventListener("message")` IS the
+    page's channel, so the sink class must survive the narrowing."""
+    tm = _extract('addEventListener("message", function (e) { handle(e.data); });')
+
+    rows = [s for s in tm.sinks if s["kind"] == "sink.postmessage_listener"]
+    assert rows and rows[0]["detail"]["origin_checked"] is False
+
+
+def test_window_getEventListener_is_a_page_sink() -> None:
+    tm = _extract('window.addEventListener("message", function (e) { go(e.data); });')
+
+    rows = [s for s in tm.sinks if s["kind"] == "sink.postmessage_listener"]
+    assert rows
+
+
 def test_angular_path_route_normalized_to_leading_slash() -> None:
     """Angular route config writes `path:"check"` with NO leading slash;
     the route must land in the map as the public `/check` the composer
@@ -2039,3 +2071,142 @@ def test_load_config_forwards_the_cap_and_passive(tmp_path: Path) -> None:
 
     assert cfg.deepdiver_max_bundles == 3
     assert cfg.deepdiver_passive is True
+
+
+# ------------------------------------- browser-assisted collection (403 hosts)
+#
+# Measured on the Meta engagement (16 Nov 2026): meta.ai answers 403 to the
+# plain HTTP client, so the passive collector saw zero scripts and the whole
+# trust map stayed invisible — while the operator's own browser loaded the
+# page (108 scripts) and fetched a chunk from page context (200, 35 463
+# chars). Bot detection, not a missing resource. The collector is therefore
+# swappable: same pipeline, different wire.
+
+
+def test_injected_source_supplies_page_and_bodies(ctx: ModuleContext) -> None:
+    from saber.plugins.deepdiver import Fetched
+
+    class FakeSource:
+        def __init__(self) -> None:
+            self.page_calls: list[str] = []
+            self.body_calls: list[str] = []
+
+        def page(self, url: str) -> Fetched:
+            self.page_calls.append(url)
+            return Fetched(
+                200, url, "<html><head><script src='/b.js'></script></head></html>"
+            )
+
+        def body(self, url: str) -> Fetched:
+            self.body_calls.append(url)
+            return Fetched(200, url, "var routes = ['/check'];")
+
+    src = FakeSource()
+    http = FakeHttp()  # must NOT be touched when a source is injected
+    plugin = DeepdiverPlugin(http=http, source=src)
+    out = plugin.run([PAGE], ctx)
+
+    res = out["results"][0]
+    assert len(res["bundles"]) == 1
+    assert http.gets == [], "an injected source replaces the plain HTTP wire"
+    assert src.page_calls == [PAGE]
+    assert src.body_calls == [f"{BASE}/b.js"]
+
+
+def test_cdp_collect_flag_selects_the_browser_source(ctx: ModuleContext) -> None:
+    from dataclasses import replace
+
+    from saber.plugins.deepdiver import BrowserBundleSource, HttpBundleSource
+
+    plugin = DeepdiverPlugin(http=FakeHttp())
+    assert isinstance(plugin._source(ctx), HttpBundleSource)
+
+    ctx.config = replace(ctx.config, deepdiver_cdp_collect=True)
+    assert isinstance(plugin._source(ctx), BrowserBundleSource)
+
+
+def test_passive_blocks_the_browser_collector_too(ctx: ModuleContext) -> None:
+    """`passive: true` promises no live browser page load. It must outrank the
+    browser COLLECTOR, not just the reproducer."""
+    from dataclasses import replace
+
+    from saber.plugins.deepdiver import HttpBundleSource
+
+    plugin = DeepdiverPlugin(http=FakeHttp())
+    ctx.config = replace(ctx.config, deepdiver_cdp_collect=True, deepdiver_passive=True)
+
+    assert isinstance(plugin._source(ctx), HttpBundleSource)
+
+
+def test_browser_source_reads_the_dom_and_fetches_from_the_page() -> None:
+    from saber.plugins.deepdiver import BrowserBundleSource
+
+    class FakeWire:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def command(self, method, params=None, timeout=10.0):  # noqa: ANN001
+            self.calls.append(method)
+            expr = (params or {}).get("expression", "")
+            if method == "Page.navigate":
+                return {"frameId": "f1"}
+            if "outerHTML" in expr:
+                return {
+                    "result": {
+                        "value": {
+                            "url": "https://in-scope.test/",
+                            "html": "<html><script src='/b.js'></script></html>",
+                        }
+                    }
+                }
+            return {"result": {"value": {"status": 200, "text": "var x=1;"}}}
+
+    wire = FakeWire()
+    src = BrowserBundleSource(port=9223, wire=wire, settle_sec=0)
+
+    page = src.page("https://in-scope.test/")
+    assert page.status == 200
+    assert "script" in page.body
+    assert "Page.navigate" in wire.calls
+
+    body = src.body("https://in-scope.test/b.js")
+    assert (body.status, body.body) == (200, "var x=1;")
+
+
+def test_browser_source_reports_a_failed_navigation() -> None:
+    from saber.plugins.deepdiver import BrowserBundleSource
+
+    class DeadWire:
+        def command(self, method, params=None, timeout=10.0):  # noqa: ANN001
+            if method == "Page.navigate":
+                return {"errorText": "net::ERR_NAME_NOT_RESOLVED"}
+            return {}
+
+    src = BrowserBundleSource(port=9223, wire=DeadWire(), settle_sec=0)
+    page = src.page("https://in-scope.test/")
+
+    assert page.status == 0
+    assert "ERR_NAME_NOT_RESOLVED" in page.error
+
+
+def test_browser_source_surfaces_a_fetch_exception() -> None:
+    """A failed page-context fetch arrives as CDP exceptionDetails; it must be
+    reported as an error, never as a silent empty bundle."""
+    from saber.plugins.deepdiver import BrowserBundleSource
+
+    class FailingWire:
+        def command(self, method, params=None, timeout=10.0):  # noqa: ANN001
+            if method == "Page.navigate":
+                return {"frameId": "f1"}
+            return {
+                "exceptionDetails": {
+                    "text": "Uncaught",
+                    "exception": {"description": "TypeError: Failed to fetch"},
+                }
+            }
+
+    src = BrowserBundleSource(port=9223, wire=FailingWire(), settle_sec=0)
+    body = src.body("https://in-scope.test/b.js")
+
+    assert body.status == 0
+    assert "Failed to fetch" in body.error

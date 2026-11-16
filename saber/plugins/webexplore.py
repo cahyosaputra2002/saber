@@ -85,36 +85,28 @@ _JS_INTEL_PATTERNS: dict[str, "re.Pattern[str]"] = {
 }
 _JS_INTEL_MAX_VALUES = 20
 
-# The RECEIVER decides whether a message channel is reachable from another
-# origin, not the property name. Only the page's own globals are sinks; a
-# `.onmessage=` on a WebSocket, a MessageChannel port, a worker or a private
-# field receives from its own peer (deepdiver's field lesson: a generic
-# `.onmessage=` counted lottie's worker plumbing and invented a chain).
-_PAGE_MESSAGE_RECEIVERS = frozenset(
-    {"window", "self", "globalThis", "top", "parent", "frames"}
+from ..core.jsintel import (  # noqa: E402
+    MESSAGE_LISTENER,
+    ORIGIN_CHECK,
+    PAGE_MESSAGE_RECEIVERS,
+    is_page_listener,
+    listener_receiver,
 )
+
+
+# The RECEIVER decides whether a message channel is reachable from another
+# origin, not the property name. Shared with deepdiver via core.jsintel so the
+# two collectors cannot drift apart again (they did: deepdiver kept the broad
+# `addEventListener("message")` match and composed a phantom chain).
+_MESSAGE_LISTENER = MESSAGE_LISTENER
+_ORIGIN_CHECK = ORIGIN_CHECK
+_PAGE_MESSAGE_RECEIVERS = PAGE_MESSAGE_RECEIVERS
+_is_page_listener = is_page_listener
+_listener_receiver = listener_receiver
 # Bound the scan even when nothing classifies as a page listener: a bundle
 # full of socket plumbing must not buy unbounded regex work.
 _MESSAGE_MAX_SCAN = 120
 _PLUMBING_MAX_RECEIVERS = 20
-# A dotted member chain ("n.port1", "this.#M"); captured so the receiver is
-# available without a second pass over the body.
-_MEMBER_CHAIN = (
-    r"[A-Za-z_$][\w$]*(?:\s*\??\.\s*(?:[A-Za-z_$][\w$]*|#[A-Za-z_$][\w$]*))*"
-)
-# postMessage listener plumbing: a listener whose handler never references
-# e.origin is a cross-origin message sink candidate (any origin can reach
-# it). A compiled bundle can validate in another chunk, so the absence of a
-# LOCAL reference is a triage cue, never a verdict — and a present reference
-# is recorded as info so the healthy case is visible too. The receiver is
-# optional in both halves: a bare global `addEventListener("message")` is a
-# page listener, while `ws.addEventListener(...)` is socket plumbing.
-_MESSAGE_LISTENER = re.compile(
-    r"(?:(?P<recv1>" + _MEMBER_CHAIN + r")\s*\??\.\s*)?"
-    r"addEventListener\s*\(\s*['\"]message['\"]"
-    r"|(?:(?P<recv2>" + _MEMBER_CHAIN + r")\s*\??)?\.\s*onmessage\s*="
-)
-_ORIGIN_CHECK = re.compile(r"\.origin\b|\[['\"]origin['\"]\]")
 _MESSAGE_LISTENER_WINDOW_LINES = 12
 _MESSAGE_LISTENER_WINDOW_CHARS = 800
 _MESSAGE_MAX_LISTENERS = 10
@@ -591,19 +583,10 @@ class WebExplorePlugin(SaberPlugin):
             scanned += 1
             if scanned > _MESSAGE_MAX_SCAN:
                 break
-            receiver = re.sub(
-                r"\s+", "", match.group("recv1") or match.group("recv2") or ""
-            )
-            if receiver and receiver in _PAGE_MESSAGE_RECEIVERS:
-                pass  # the page's own message channel — a real sink class
-            elif not receiver and "addEventListener" in match.group(0):
-                pass  # bare global addEventListener("message") is the page too
-            else:
-                # Either a known non-page receiver (socket/port/worker/field)
-                # or a `.onmessage=` whose receiver cannot be identified
-                # (`(ch = new BroadcastChannel(x)).onmessage=`). Neither is
-                # evidence of a page sink: positive evidence only, never a
-                # silent upgrade of "unknown" into "page".
+            receiver = _listener_receiver(match)
+            if not _is_page_listener(match):
+                # A known non-page receiver (socket/port/worker/field) or an
+                # unidentified one: neither is evidence of a page sink.
                 plumbing.add(receiver or "(unattributable)")
                 continue
             if found >= _MESSAGE_MAX_LISTENERS:
