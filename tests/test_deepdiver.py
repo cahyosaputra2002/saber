@@ -2218,6 +2218,63 @@ def test_browser_source_reads_the_dom_and_fetches_from_the_page() -> None:
     assert (body.status, body.body) == (200, "var x=1;")
 
 
+def test_browser_source_prefers_http_for_bodies() -> None:
+    """A page-context fetch of a CDN script dies on CORS (all 268 of them live)
+    while a plain GET of the same URL returns 200, so bodies go HTTP-first and
+    the page-context fetch is never reached."""
+    from saber.plugins.deepdiver import BrowserBundleSource, Fetched
+
+    class Fallback:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def page(self, url: str) -> Fetched:
+            raise AssertionError("the fallback supplies bodies only")
+
+        def body(self, url: str) -> Fetched:
+            self.calls.append(url)
+            return Fetched(200, url, "var x=1;")
+
+    class ExplodingWire:
+        def command(self, method, params=None, timeout=10.0):  # noqa: ANN001
+            raise AssertionError("the browser fetch must not run when HTTP works")
+
+    fb = Fallback()
+    src = BrowserBundleSource(
+        port=9223, wire=ExplodingWire(), settle_sec=0, body_fallback=fb
+    )
+    got = src.body("https://static.xx.fbcdn.net/x.js")
+
+    assert (got.status, got.body) == (200, "var x=1;")
+    assert fb.calls == ["https://static.xx.fbcdn.net/x.js"]
+
+
+def test_browser_source_falls_back_to_the_page_when_http_fails() -> None:
+    """When the plain GET cannot serve the body (403/0), the page-context fetch
+    gets its turn instead of the bundle being dropped."""
+    from saber.plugins.deepdiver import BrowserBundleSource, Fetched
+
+    class DeniedFallback:
+        def page(self, url: str) -> Fetched:
+            raise AssertionError("bodies only")
+
+        def body(self, url: str) -> Fetched:
+            return Fetched(403, url, "", "HTTP 403")
+
+    class Wire:
+        def command(self, method, params=None, timeout=10.0):  # noqa: ANN001
+            if method == "Page.navigate":
+                return {"frameId": "f1"}
+            return {"result": {"value": {"status": 200, "text": "var y=2;"}}}
+
+    src = BrowserBundleSource(
+        port=9223, wire=Wire(), settle_sec=0, body_fallback=DeniedFallback()
+    )
+    got = src.body("https://static.xx.fbcdn.net/x.js")
+
+    assert (got.status, got.body) == (200, "var y=2;")
+
+
 def test_browser_source_reports_a_failed_navigation() -> None:
     from saber.plugins.deepdiver import BrowserBundleSource
 

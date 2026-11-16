@@ -1027,11 +1027,21 @@ class BrowserBundleSource:
         timeout: float = 30.0,
         settle_sec: float = 3.0,
         wire: Any = None,
+        body_fallback: Any = None,
     ) -> None:
+        """`body_fallback` is where bundle BODIES come from first.
+
+        Measured split (Meta engagement, 16 Nov 2026): the page HTML may need
+        the browser (meta.ai answers 403 to a plain client), but a page-context
+        `fetch()` of a CDN script is blocked by CORS — "TypeError: Failed to
+        fetch" on all 268 of them — while a plain GET of that same CDN URL
+        returns 200. So the page comes from the browser and the bodies go
+        HTTP-first, page-context second."""
         self.port = port
         self.timeout = timeout
         self.settle_sec = settle_sec
         self._wire = wire
+        self._body_fallback = body_fallback
 
     def _connection(self) -> Any:
         if self._wire is None:
@@ -1076,6 +1086,12 @@ class BrowserBundleSource:
         return Fetched(200, str(value.get("url") or url), str(value.get("html") or ""))
 
     def body(self, url: str) -> Fetched:
+        """HTTP first (no CORS on a plain GET), page-context fetch second."""
+        fallback = self._body_fallback
+        if fallback is not None:
+            got = fallback.body(url)
+            if 200 <= got.status < 300:
+                return got
         wire = self._connection()
         try:
             value = self._evaluate(wire, _body_js(url))
@@ -1137,6 +1153,7 @@ class DeepdiverPlugin(SaberPlugin):
             return BrowserBundleSource(
                 port=ctx.config.deepdiver_cdp_port,
                 timeout=float(self.timeout_sec),
+                body_fallback=HttpBundleSource(self.http, self.timeout_sec),
             )
         return HttpBundleSource(self.http, self.timeout_sec)
 
