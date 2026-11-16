@@ -85,13 +85,34 @@ _JS_INTEL_PATTERNS: dict[str, "re.Pattern[str]"] = {
 }
 _JS_INTEL_MAX_VALUES = 20
 
+# The RECEIVER decides whether a message channel is reachable from another
+# origin, not the property name. Only the page's own globals are sinks; a
+# `.onmessage=` on a WebSocket, a MessageChannel port, a worker or a private
+# field receives from its own peer (deepdiver's field lesson: a generic
+# `.onmessage=` counted lottie's worker plumbing and invented a chain).
+_PAGE_MESSAGE_RECEIVERS = frozenset(
+    {"window", "self", "globalThis", "top", "parent", "frames"}
+)
+# Bound the scan even when nothing classifies as a page listener: a bundle
+# full of socket plumbing must not buy unbounded regex work.
+_MESSAGE_MAX_SCAN = 120
+_PLUMBING_MAX_RECEIVERS = 20
+# A dotted member chain ("n.port1", "this.#M"); captured so the receiver is
+# available without a second pass over the body.
+_MEMBER_CHAIN = (
+    r"[A-Za-z_$][\w$]*(?:\s*\??\.\s*(?:[A-Za-z_$][\w$]*|#[A-Za-z_$][\w$]*))*"
+)
 # postMessage listener plumbing: a listener whose handler never references
 # e.origin is a cross-origin message sink candidate (any origin can reach
 # it). A compiled bundle can validate in another chunk, so the absence of a
 # LOCAL reference is a triage cue, never a verdict — and a present reference
-# is recorded as info so the healthy case is visible too.
+# is recorded as info so the healthy case is visible too. The receiver is
+# optional in both halves: a bare global `addEventListener("message")` is a
+# page listener, while `ws.addEventListener(...)` is socket plumbing.
 _MESSAGE_LISTENER = re.compile(
-    r"addEventListener\s*\(\s*['\"]message['\"]|(?:window|self|globalThis)?\s*\.onmessage\s*="
+    r"(?:(?P<recv1>" + _MEMBER_CHAIN + r")\s*\??\.\s*)?"
+    r"addEventListener\s*\(\s*['\"]message['\"]"
+    r"|(?:(?P<recv2>" + _MEMBER_CHAIN + r")\s*\??)?\.\s*onmessage\s*="
 )
 _ORIGIN_CHECK = re.compile(r"\.origin\b|\[['\"]origin['\"]\]")
 _MESSAGE_LISTENER_WINDOW_LINES = 12
@@ -157,6 +178,9 @@ class CrawlState:
     endpoints: dict[tuple[str, str], Endpoint] = field(default_factory=dict)
     queue: deque[tuple[str, int]] = field(default_factory=deque)
     sensitive_params: set[str] = field(default_factory=set)
+    # Distinct forms by signature: an SPA shell served on every path is ONE
+    # login form, and a finding per page buries the signal in its own noise.
+    login_forms: dict[tuple[Any, ...], dict[str, Any]] = field(default_factory=dict)
     findings: int = 0
     pages_fetched: int = 0
 
@@ -431,19 +455,52 @@ class WebExplorePlugin(SaberPlugin):
                 0,
             )
             if form["password"] or form["username"]:
-                self._record(
-                    ctx,
-                    target,
-                    state,
-                    "low",
-                    f"login form at {action}",
-                    {
-                        "url": action,
+                # Collect, do not record: the emitted finding waits until the
+                # crawl ends so identical forms collapse (see _flush_login_forms).
+                key = (
+                    form["method"],
+                    tuple(sorted(set(params))),
+                    bool(form["password"]),
+                    bool(form["username"]),
+                    form["action"],  # declared action only — shells collapse
+                )
+                entry = state.login_forms.get(key)
+                if entry is None:
+                    state.login_forms[key] = {
+                        "action": action,
                         "method": form["method"],
                         "params": sorted(set(params)),
-                        "password_field": form["password"],
-                    },
-                )
+                        "password": form["password"],
+                        "pages": [url],
+                    }
+                elif url not in entry["pages"]:
+                    entry["pages"].append(url)
+
+    def _flush_login_forms(
+        self, ctx: ModuleContext, target: str, state: CrawlState
+    ) -> None:
+        """One LOW per distinct form, listing where it was seen. A shell that
+        serves the same login markup on every path is one surface, not N —
+        minting a row per page turned 1 real form into 21 rows on the Meta
+        engagement (16 Nov 2026), most on paths that are not login pages."""
+        for entry in state.login_forms.values():
+            pages = entry["pages"]
+            self._record(
+                ctx,
+                target,
+                state,
+                "low",
+                f"login form at {entry['action']}",
+                {
+                    "url": entry["action"],
+                    "method": entry["method"],
+                    "params": entry["params"],
+                    "password_field": entry["password"],
+                    "occurrences": len(pages),
+                    "pages": pages[:20],
+                    "truncated": len(pages) > 20,
+                },
+            )
 
     def _harvest_iframes(
         self,
@@ -520,10 +577,35 @@ class WebExplorePlugin(SaberPlugin):
         validation reads the property). Static analysis of a compiled bundle
         cannot prove validation across chunks, so a missing LOCAL reference
         is a LOW sink candidate and a present one an info note — never a
-        verdict on its own."""
+        verdict on its own.
+
+        Only page-level receivers qualify (see `_PAGE_MESSAGE_RECEIVERS`):
+        a listener hanging off a socket, a MessageChannel port, a worker or
+        a private field is plumbing that receives from its own peer. It is
+        summarised as one info row per body so the intel is not lost."""
         found = 0
         truncated = False
+        scanned = 0
+        plumbing: set[str] = set()
         for match in _MESSAGE_LISTENER.finditer(body):
+            scanned += 1
+            if scanned > _MESSAGE_MAX_SCAN:
+                break
+            receiver = re.sub(
+                r"\s+", "", match.group("recv1") or match.group("recv2") or ""
+            )
+            if receiver and receiver in _PAGE_MESSAGE_RECEIVERS:
+                pass  # the page's own message channel — a real sink class
+            elif not receiver and "addEventListener" in match.group(0):
+                pass  # bare global addEventListener("message") is the page too
+            else:
+                # Either a known non-page receiver (socket/port/worker/field)
+                # or a `.onmessage=` whose receiver cannot be identified
+                # (`(ch = new BroadcastChannel(x)).onmessage=`). Neither is
+                # evidence of a page sink: positive evidence only, never a
+                # silent upgrade of "unknown" into "page".
+                plumbing.add(receiver or "(unattributable)")
+                continue
             if found >= _MESSAGE_MAX_LISTENERS:
                 truncated = True
                 break
@@ -557,9 +639,31 @@ class WebExplorePlugin(SaberPlugin):
                     "line": line_no,
                     "snippet": snippet,
                     "origin_checked_locally": checked,
+                    "receiver": receiver or "(global)",
                     "note": (
                         "static marker: bundle chunks may validate elsewhere;"
                         " the handler needs a manual check before any report"
+                    ),
+                },
+            )
+        if plumbing:
+            self._record(
+                ctx,
+                target,
+                state,
+                "info",
+                "message plumbing: listeners not on a page global"
+                " (not cross-origin sinks)",
+                {
+                    "url": url,
+                    "receivers": sorted(plumbing)[:_PLUMBING_MAX_RECEIVERS],
+                    "truncated": len(plumbing) > _PLUMBING_MAX_RECEIVERS,
+                    "note": (
+                        "socket/port/broadcast/worker channels receive from"
+                        " their own peer, and a receiver that cannot be"
+                        " identified is not evidence of a page sink — only"
+                        " window/self/globalThis listeners are reachable"
+                        " from a foreign origin"
                     ),
                 },
             )
@@ -824,6 +928,8 @@ class WebExplorePlugin(SaberPlugin):
                 target,
                 state,
             )
+
+        self._flush_login_forms(ctx, target, state)
 
         return {
             "target": target,

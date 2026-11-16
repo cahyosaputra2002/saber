@@ -880,7 +880,7 @@ def test_postmessage_listeners_capped(ctx: ModuleContext) -> None:
     """A bundle with many listeners produces a bounded set of findings plus
     one cap note, not a finding storm."""
     body = "".join(
-        f'w.addEventListener("message", function(e) {{ s{i}(e.data); }});\n'
+        f'window.addEventListener("message", function(e) {{ s{i}(e.data); }});\n'
         for i in range(12)
     )
     http = FakeHttp(_site(**{f"{BASE}/static/app.js": (200, body, {})}))
@@ -914,3 +914,113 @@ def test_dom_sink_harvest_targets_js_only(ctx: ModuleContext) -> None:
 
     assert _listener_rows(ctx) == []
     assert "dom_eval_sink" not in _js_kinds(ctx)
+
+
+# -------------------------------------------------- message plumbing noise
+#
+# Field lesson (Meta engagement, 16 Nov 2026): the broad `.onmessage=` half
+# of the listener pattern counted socket/MessageChannel/worker plumbing as
+# "cross-origin sink candidates" — 14 LOW rows, of which only a couple were
+# even page-level. The RECEIVER decides, not the property name.
+
+PLUMBING_BODY = (
+    "var ws = new WebSocket(u);\n"
+    "ws.onmessage = function(e) { handle(e.data); };\n"
+    "port.onmessage = function(e) { push(e.data); };\n"
+    "this.#M.onmessage = function(e) { route(e.data); };\n"
+    '(ch = new BroadcastChannel("x")).onmessage = function(e) { bc(e.data); };\n'
+    'n.addEventListener("message", function(e) { fan(e.data); });\n'
+)
+
+
+def _plumbing_rows(ctx: ModuleContext) -> list[dict]:
+    return [
+        f
+        for f in ctx.evidence.findings_for(BASE)
+        if f["title"].startswith("message plumbing")
+    ]
+
+
+def test_non_page_message_plumbing_is_info_not_low(ctx: ModuleContext) -> None:
+    """A `.onmessage=` on a socket, port, worker or private field receives
+    from its own peer — it is plumbing, never a cross-origin sink. The intel
+    is kept as ONE info row so nothing is silently lost, and not a single
+    LOW is minted for it (deepdiver's field lesson, applied to webexplore)."""
+    http = FakeHttp(_site(**{f"{BASE}/static/app.js": (200, PLUMBING_BODY, {})}))
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    rows = ctx.evidence.findings_for(BASE)
+    listener_lows = [
+        f
+        for f in rows
+        if f["severity"] == "low" and "postMessage listener" in f["title"]
+    ]
+    assert listener_lows == []
+    plumbing = _plumbing_rows(ctx)
+    assert len(plumbing) == 1
+    assert plumbing[0]["severity"] == "info"
+    assert {"ws", "port", "this.#M", "n", "(unattributable)"} <= set(
+        plumbing[0]["evidence"]["receivers"]
+    )
+
+
+def test_page_level_listeners_stay_low(ctx: ModuleContext) -> None:
+    """window/self/globalThis — and a bare global addEventListener — are the
+    page's own message channel: the real cross-origin sink class stays LOW.
+    A lookalike `bareListener(...)` must not be mistaken for a listener."""
+    body = (
+        'bareListener("message", function(e) { z(e.data); });\n'
+        'addEventListener("message", function(e) { a(e.data); });\n'
+        'window.addEventListener("message", function(e) { b(e.data); });\n'
+        "globalThis.onmessage = function(e) { c(e.data); };\n"
+    )
+    http = FakeHttp(_site(**{f"{BASE}/static/app.js": (200, body, {})}))
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    rows = _listener_rows(ctx)
+    assert len(rows) == 3
+    assert all(r["severity"] == "low" for r in rows)
+    assert _plumbing_rows(ctx) == []
+
+
+# ------------------------------------------------------ login form dedupe
+#
+# An SPA serves the same login shell on every path. Recording a LOW per
+# page minted 53 rows on the Meta engagement, most on paths like
+# /sitemap.xml that are not login pages at all.
+
+SHELL_HTML = (
+    "<html><body>"
+    '<a href="/about">a</a><a href="/contact">c</a>'
+    '<form action="" method="post">'
+    '<input name="email"><input type="password" name="pass">'
+    "</form></body></html>"
+)
+
+
+def test_login_form_reported_once_across_spa_shell(ctx: ModuleContext) -> None:
+    """The same form served on three paths collapses to a single finding
+    that records where it was seen — the surface, not the page count."""
+    http = FakeHttp(
+        {
+            BASE: (200, SHELL_HTML, {}),
+            f"{BASE}/about": (200, SHELL_HTML, {}),
+            f"{BASE}/contact": (200, SHELL_HTML, {}),
+        }
+    )
+    plugin = WebExplorePlugin(http=http)
+    plugin.run([BASE], ctx)
+
+    rows = [
+        f
+        for f in ctx.evidence.findings_for(BASE)
+        if f["title"].startswith("login form at ")
+    ]
+    assert len(rows) == 1
+    assert rows[0]["severity"] == "low"
+    ev = rows[0]["evidence"]
+    assert ev["occurrences"] == 3
+    assert set(ev["pages"]) == {BASE, f"{BASE}/about", f"{BASE}/contact"}
+    assert ev["password_field"] is True
