@@ -967,9 +967,12 @@ permukaan auth, ditanggalkan delta attacker-shaped) dan
 `sessionrpc_auth_body_fields` (`[]` — field urlencoded yang ditanggalkan,
 mis. `["fb_dtsg"]` untuk Meta yang menaruh token anti-forgery di body).
 `sessionrpc_detect_error_envelope` (`false`) — opt-in: baca body HANYA jadi
-boolean ("apakah ini envelope error JSON: ada `errors`, tanpa `data`?") agar
-endpoint GraphQL yang membalas HTTP 200 tanpa eksekusi tidak dibaca sebagai
-eksekusi. Isi body tidak pernah direkam.
+tri-state (`data`→eksekusi; `error`/`errors`/`errorSummary` tanpa `data`→
+ditolak; kosong/biner/terkompresi→tak diketahui) agar endpoint GraphQL yang
+membalas HTTP 200 tanpa eksekusi tidak dibaca sebagai eksekusi. Saat opsi ini
+menyala, replay memaksa `Accept-Encoding: identity` (Meta membalas zstd yang
+tak bisa di-inflate stdlib). Isi body tidak pernah direkam; body tak terbaca
+= vonis "belum terkonfirmasi", **bukan** eksekusi.
 
 ```bash
 python -m saber scan www.wing.com --modules sessionrpc --dry-run   # lihat rencana replay

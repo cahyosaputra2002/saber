@@ -456,24 +456,42 @@ def cors_headers(headers: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def looks_like_error_envelope(body: str) -> bool:
-    """True when a response body is a JSON error envelope, not a success.
-
-    A GraphQL endpoint answers HTTP 200 even for errors (`{"errors":[...]}`
-    with no `data`), so status alone cannot tell "executed" from "rejected":
-    on the Meta engagement the valid, attacker AND no-cookie replays all came
-    back 200-with-errors. This reads the body ONLY to derive a boolean — the
-    body is never recorded — and treats a partial success (`"data"` present,
-    even null) as NOT an envelope. A body with neither key is unknown and
-    returns False, so the default Google-chain verdict is untouched.
-    """
-    if not body:
+def _looks_binary(body: str) -> bool:
+    """A body that is not text: compression the transport did not decode
+    (Meta answers /api/graphql with zstd; stdlib cannot inflate it), or any
+    other binary payload. Sharing a readable answer requires a readable body,
+    so the caller must treat this as "verdict unknown", never as execution."""
+    if "\ufffd" in body:
+        return True
+    sample = body[:512]
+    if not sample:
         return False
-    has_errors = bool(re.search(r'["\']errors["\']\s*:', body)) or (
-        "errorSummary" in body
-    )
-    has_data = bool(re.search(r'["\']data["\']\s*:', body))
-    return has_errors and not has_data
+    printable = sum(1 for c in sample if c.isprintable() or c in "\r\n\t")
+    return printable / len(sample) < 0.9
+
+
+def body_execution_proof(body: str) -> bool | None:
+    """Did the response definitely EXECUTE? Read the body to a tri-state only:
+
+    True  - a success payload carries `"data"` (partial success counts)
+    False - an error envelope: an `error`/`errors`/`errorSummary` key with no
+            `"data"` (field: Meta rejects the CSRF-stripped replay with
+            `errorSummary` while still answering HTTP 200)
+    None  - cannot tell: empty, non-JSON, or a COMPRESSED/binary body
+
+    The body is never recorded — only this boolean leaves the function. A
+    `None` (unknown) must NOT read as execution; a GraphQL endpoint answers
+    200 for errors, so status alone is not proof.
+    """
+    if not body or _looks_binary(body):
+        return None
+    has_error = bool(re.search(r'"\s*(?:errors?|errorSummary)\s*"\s*:', body))
+    has_data = bool(re.search(r'"\s*data\s*"\s*:', body))
+    if has_error and not has_data:
+        return False
+    if has_data:
+        return True
+    return None
 
 
 @dataclass
@@ -487,6 +505,7 @@ class Classification:
     misconfig_chain: bool = False
     csrf_executable: bool = False
     error_envelope: bool = False
+    execution_unconfirmed: bool = False
     summary: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -500,7 +519,8 @@ def classify(
     evil_origin: str,
     capture_method: str,
     requested_headers: list[str],
-    error_envelope: bool | None = None,
+    body_proof: bool | None = None,
+    require_proof: bool = False,
 ) -> Classification:
     """Verdict engine. Pure: status + CORS headers in, flags out.
 
@@ -530,16 +550,27 @@ def classify(
         c.origin_reflected = bool(allow_origin) and allow_origin == evil_origin
     c.credentials_allowed = allow_credentials.lower() == "true"
 
-    # A 2xx only counts as "accepted" when the body is not an error envelope
-    # (error_envelope is None by default -> status-only, the Google chain).
-    rejected = error_envelope is True
+    # `require_proof` (opt-in, sessionrpc_detect_error_envelope) makes a 2xx
+    # count as accepted ONLY when the body proves success; an error envelope
+    # is read as rejection and an unreadable body leaves the verdict
+    # UNCONFIRMED rather than fabricated. Without it the verdict is status-only
+    # (the Google chain).
+    two_xx = 200 <= status < 300
+    if require_proof:
+        accepted = two_xx and body_proof is True
+        rejected = two_xx and body_proof is False
+        unconfirmed = two_xx and body_proof is None
+    else:
+        accepted = two_xx
+        rejected = False
+        unconfirmed = False
     c.error_envelope = rejected
-    two_xx_ok = 200 <= status < 300 and not rejected
+    c.execution_unconfirmed = unconfirmed
     if mode in ("authstrip", "attacker", "orignull"):
-        c.cookie_only_auth = two_xx_ok
-        c.auth_enforced = status in (401, 403) or (200 <= status < 300 and rejected)
+        c.cookie_only_auth = accepted
+        c.auth_enforced = status in (401, 403) or rejected
     if mode in ("attacker", "orignull"):
-        c.csrf_executable = two_xx_ok
+        c.csrf_executable = accepted
 
     if mode == "preflight":
         methods = {m.strip().lower() for m in allow_methods.split(",") if m.strip()}
@@ -581,6 +612,8 @@ def classify(
         parts.append("auth enforced")
     if c.error_envelope:
         parts.append("response is a JSON error envelope (200 != executed)")
+    if c.execution_unconfirmed:
+        parts.append("execution NOT confirmed (body unreadable/unknown)")
     if c.preflight_approved:
         parts.append("preflight approves attacker origin")
     if c.methods_unrestricted:
@@ -775,6 +808,16 @@ class SessionRpcPlugin(SaberPlugin):
                     continue
                 if sent > 0:
                     time.sleep(self.delay_sec)
+                if self.detect_error_envelope:
+                    # Meta answers /api/graphql with zstd, which the stdlib
+                    # cannot inflate: ask for an uncompressed body so the
+                    # proof is readable (transport-level; no effect on auth).
+                    prepared.headers = {
+                        k: v
+                        for k, v in prepared.headers.items()
+                        if k.lower() != "accept-encoding"
+                    }
+                    prepared.headers["Accept-Encoding"] = "identity"
                 resp = self._http.request(
                     prepared.method,
                     prepared.url,
@@ -784,10 +827,11 @@ class SessionRpcPlugin(SaberPlugin):
                 )
                 sent += 1
                 cors = cors_headers(resp.headers or {})
-                # opt-in: read the body ONLY to a boolean (is this a JSON error
-                # envelope?), so a 200-with-errors is not misread as execution
-                envelope = (
-                    looks_like_error_envelope(resp.body)
+                # opt-in: read the body ONLY to a tri-state (executed?), so a
+                # 200-with-errors is not misread as execution nor an unreadable
+                # body fabricated into one
+                proof = (
+                    body_execution_proof(resp.body)
                     if self.detect_error_envelope
                     else None
                 )
@@ -798,7 +842,8 @@ class SessionRpcPlugin(SaberPlugin):
                     self.evil_origin,
                     cap.method,
                     preflight_requested_headers(cap.headers),
-                    envelope,
+                    proof,
+                    self.detect_error_envelope,
                 )
                 ctx.evidence.audit(
                     actor=self.name,

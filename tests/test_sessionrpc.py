@@ -1033,42 +1033,84 @@ def test_auth_surface_defaults_preserve_google_chain() -> None:
 # had failed). The body is read ONLY to derive booleans — never recorded.
 
 
-def test_body_shape_detects_a_graphql_error_envelope() -> None:
-    from saber.plugins.sessionrpc import looks_like_error_envelope
+def test_body_proof_reads_data_as_execution() -> None:
+    from saber.plugins.sessionrpc import body_execution_proof
 
-    assert looks_like_error_envelope(
-        '{"errors":[{"message":"x"}],"errorSummary":"bad"}'
+    assert body_execution_proof('{"data":{"node":{"id":"1"}}}') is True
+    # a GraphQL partial success still carries data
+    assert body_execution_proof('{"data":null,"errors":[{"message":"x"}]}') is True
+
+
+def test_body_proof_reads_an_error_envelope_as_rejection() -> None:
+    from saber.plugins.sessionrpc import body_execution_proof
+
+    assert body_execution_proof('{"errors":[{"message":"x"}]}') is False
+    # the exact Meta shape: errorSummary, no data, still HTTP 200
+    assert (
+        body_execution_proof('{"error":1357004,"errorSummary":"Maaf, ada masalah"}')
+        is False
     )
-    assert looks_like_error_envelope('{"errorSummary":"Maaf, ada masalah"}')
-    assert not looks_like_error_envelope('{"data":{"node":{"id":"1"}}}')
-    # a GraphQL partial success still carries data -> not an envelope
-    assert not looks_like_error_envelope('{"data":null,"errors":[{"message":"x"}]}')
-    # non-JSON bodies are unknown, never "error"
-    assert not looks_like_error_envelope("<html>403</html>")
-    assert not looks_like_error_envelope("")
 
 
-def test_classify_attacker_200_with_error_envelope_is_not_executable() -> None:
-    """Status 200 from a GraphQL error envelope must not read as execution."""
-    c = classify(
-        "attacker", 200, {}, DEFAULT_EVIL_ORIGIN, "POST", [], error_envelope=True
-    )
+def test_body_proof_is_none_for_binary_and_nonjson_bodies() -> None:
+    from saber.plugins.sessionrpc import body_execution_proof
+
+    assert body_execution_proof("") is None
+    assert body_execution_proof("<html>403</html>") is None
+    # an undecoded zstd body (replacement chars) is unreadable, NOT a success
+    assert body_execution_proof("(\ufffd/\ufffd\x00X\x04\x06\x002\ufffd") is None
+
+
+def test_classify_attacker_with_rejection_proof_is_not_executable() -> None:
+    c = classify("attacker", 200, {}, DEFAULT_EVIL_ORIGIN, "POST", [], False, True)
     assert c.csrf_executable is False
     assert c.cookie_only_auth is False
     assert c.auth_enforced is True  # the server rejected it
+    assert c.error_envelope is True
 
 
-def test_classify_attacker_200_with_real_data_is_executable() -> None:
-    c = classify(
-        "attacker", 200, {}, DEFAULT_EVIL_ORIGIN, "POST", [], error_envelope=False
-    )
+def test_classify_attacker_with_unknown_proof_is_unconfirmed_not_executable() -> None:
+    """An unreadable body must never be fabricated into execution."""
+    c = classify("attacker", 200, {}, DEFAULT_EVIL_ORIGIN, "POST", [], None, True)
+    assert c.csrf_executable is False
+    assert c.execution_unconfirmed is True
+
+
+def test_classify_attacker_with_success_proof_is_executable() -> None:
+    c = classify("attacker", 200, {}, DEFAULT_EVIL_ORIGIN, "POST", [], True, True)
     assert c.csrf_executable is True
 
 
 def test_classify_default_keeps_status_only_behaviour() -> None:
-    """error_envelope=None (the default) keeps the Google-chain verdict."""
+    """Without require_proof the verdict stays status-only (the Google chain)."""
     c = classify("attacker", 200, {}, DEFAULT_EVIL_ORIGIN, "POST", [])
     assert c.csrf_executable is True
+
+
+def test_error_envelope_detection_forces_identity_and_suppresses_csrf(tmp_path) -> None:
+    """End to end: with detection on, the replay asks for an uncompressed body
+    and a 200-with-errors mints no CSRF finding."""
+    from saber.core.http import HttpResponse
+
+    cap = write_capture(tmp_path)
+    http = FakeReplayHttp(
+        {
+            ("POST", CAPTURE_URL): HttpResponse(
+                status=200,
+                url=CAPTURE_URL,
+                body='{"error":1357004,"errorSummary":"Maaf, ada masalah"}',
+            )
+        }
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = SessionRpcPlugin(
+        http=http, modes=["attacker"], delay_sec=0, detect_error_envelope=True
+    ).run([cap], ctx)
+
+    assert http.calls[0]["headers"].get("Accept-Encoding") == "identity"
+    assert out["results"][0]["classification"]["csrf_executable"] is False
+    assert out["results"][0]["classification"]["error_envelope"] is True
+    assert not any("execution" in f["title"].lower() for f in findings(ctx))
 
 
 def test_config_error_envelope_flag_reaches_the_plugin(tmp_path) -> None:
