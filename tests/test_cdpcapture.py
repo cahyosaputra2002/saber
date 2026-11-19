@@ -977,5 +977,108 @@ def test_a_vanished_post_body_does_not_abort_the_remaining_captures(
     out = run_ok(plugin_with(wire, tmp_path, outdir=str(caps)), ctx)
 
     assert out["captures"] == 2
-    assert sorted(p.name for p in caps.glob("*.sh")) == ["api-a.sh", "api-b.sh"]
+    files = sorted(caps.glob("*.sh"))
+    assert len(files) == 2
+    urls = {parse_curl(p.read_text(encoding="utf-8")).url for p in files}
+    assert urls == {"https://api.wing.com/a", "https://api.wing.com/b"}
     assert "cdpcapture.post_data_unavailable" in audit_actions(ctx)
+
+
+# ---------- two requests, same path: distinct files, no silent overwrite -----
+#
+# Field lesson (Ping Identity AIC, 19 Nov 2026): capture_key was host+leaf, so
+# /iga/governance/user/<uuid>/tasks?type=request and the same path with
+# type=fulfillment produced ONE filename and the second silently overwrote the
+# first — the replay library lost a capture and nobody noticed. The key now
+# carries a short digest of method + full URL (query included), derived and
+# never random, so the same request always maps to the same file.
+
+
+def test_same_path_with_different_query_never_overwrites(tmp_path) -> None:
+    caps = tmp_path / "caps"
+    wire = FakeWire(
+        commands={
+            "Network.getAllCookies": {
+                "cookies": [{"name": "SID", "value": "s", "domain": ".wing.com"}]
+            }
+        }
+    ).queue(
+        ev_request(
+            "r1",
+            "https://api.wing.com/tasks?type=request",
+            "POST",
+            {"Authorization": "h"},
+            "a=1",
+        ),
+        ev_request(
+            "r2",
+            "https://api.wing.com/tasks?type=fulfillment",
+            "POST",
+            {"Authorization": "h"},
+            "b=2",
+        ),
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run_ok(plugin_with(wire, tmp_path, outdir=str(caps)), ctx)
+
+    files = sorted(caps.glob("*.sh"))
+    assert out["captures"] == 2
+    assert len(files) == 2, "distinct requests must never share a capture file"
+    urls = {parse_curl(p.read_text(encoding="utf-8")).url for p in files}
+    assert urls == {
+        "https://api.wing.com/tasks?type=request",
+        "https://api.wing.com/tasks?type=fulfillment",
+    }
+
+
+def test_capture_key_is_stable_across_runs() -> None:
+    """The digest is derived from the request, not from a counter or a clock:
+    the same request must keep the same file name run after run."""
+    from saber.plugins.cdpcapture import capture_key
+
+    url = "https://api.wing.com/tasks?type=request"
+    assert capture_key(url, "POST") == capture_key(url, "POST")
+    assert capture_key(url, "POST") != capture_key(url, "GET")
+    assert capture_key(url, "POST") != capture_key(
+        "https://api.wing.com/tasks?type=fulfillment", "POST"
+    )
+
+
+# ---------- a re-navigation to the loaded page must actually reload ----------
+#
+# Field lesson (Ping Identity AIC, 19 Nov 2026): Page.navigate to the URL the
+# tab already shows is a same-document no-op — the SPA does not re-run its data
+# loads, so the module reported success with ZERO captures. The operator had to
+# hand-nudge the URL (&saber=1) to get a harvest. Reload instead.
+
+
+def _url_wire(current: str, page: str = PAGE) -> FakeWire:
+    return FakeWire(
+        commands={
+            "Runtime.evaluate": {"result": {"value": current}},
+            "Network.getAllCookies": {
+                "cookies": [{"name": "SID", "value": "s", "domain": ".wing.com"}]
+            },
+        }
+    ).queue(ev_request("r1", CAPTURE_URL, "POST", {"Authorization": "h"}, "[1]"))
+
+
+def test_navigating_to_the_loaded_url_reloads_instead(tmp_path) -> None:
+    wire = _url_wire(PAGE)
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    run_ok(plugin_with(wire, tmp_path, outdir=str(tmp_path / "caps")), ctx)
+
+    methods = [m for (m, _) in wire.calls]
+    assert "Page.reload" in methods, "a same-URL target must be reloaded"
+    assert methods.index("Page.reload") > methods.index("Page.enable")
+    assert "cdpcapture.reload" in audit_actions(ctx)
+
+
+def test_navigating_elsewhere_still_uses_page_navigate(tmp_path) -> None:
+    wire = _url_wire("https://www.wing.com/other")
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    run_ok(plugin_with(wire, tmp_path, outdir=str(tmp_path / "caps")), ctx)
+
+    methods = [m for (m, _) in wire.calls]
+    assert "Page.navigate" in methods
+    assert "Page.reload" not in methods

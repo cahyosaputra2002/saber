@@ -31,6 +31,7 @@ round-trip.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shlex
 import time
@@ -152,15 +153,27 @@ def synthesize_cookie(cookies: list[dict], url: str) -> str:
     return "; ".join(parts)
 
 
-def capture_key(url: str) -> str:
-    """File-stable name for a capture: `<host-label>-<method-or-leaf>`."""
+def capture_key(url: str, method: str = "") -> str:
+    """File-stable name for a capture: `<host-label>-<leaf>-<digest6>`.
+
+    The digest covers method + the FULL url (query included). Without it two
+    distinct requests to the same path collapsed onto one file name and the
+    second silently overwrote the first — the replay library lost a capture
+    (field lesson, Ping AIC, 19 Nov 2026: `.../tasks?type=request` was
+    overwritten by `...?type=fulfillment`). The digest is DERIVED, never
+    random or counter-based, so one request always maps to one file across
+    runs and a re-run is comparable to the previous one.
+    """
     host = host_of(url)
     label = host.split(".")[0] or "host"
     parts = urlsplit(url)
     segs = [s for s in (parts.path or "").split("/") if s]
     leaf = segs[-1] if segs else "root"
     leaf = leaf.split("?")[0]
-    name = f"{label}-{leaf}"
+    digest = hashlib.sha256(
+        f"{(method or '').upper()} {url}".encode("utf-8", "ignore")
+    ).hexdigest()[:6]
+    name = f"{label}-{leaf}-{digest}"
     return _UNSAFE_FILENAME_CHARS.sub("-", name) or "capture"
 
 
@@ -595,7 +608,7 @@ class CdpCapturePlugin(SaberPlugin):
                     "refresh_storage": self.refresh_storage,
                 },
             )
-            wire.command("Page.navigate", {"url": page})
+            self._load_page(wire, page, ctx)
             for ev in wire.drain(float(self.capture_timeout)):
                 core.on_event(ev)
 
@@ -614,7 +627,7 @@ class CdpCapturePlugin(SaberPlugin):
         outdir.mkdir(parents=True, exist_ok=True)
         written = 0
         for rec in records:
-            key = capture_key(rec.url)
+            key = capture_key(rec.url, rec.method)
             out_path = outdir / f"{key}.sh"
             decision = ctx.scope.check(rec.url)
             if not decision:
@@ -710,6 +723,44 @@ class CdpCapturePlugin(SaberPlugin):
         }
 
     # ---------- helpers ----------
+
+    def _load_page(self, wire: CdpWire, page: str, ctx: ModuleContext) -> None:
+        """Load `page` so the app actually re-runs its data loads.
+
+        ``Page.navigate`` to the URL the tab ALREADY shows is a same-document
+        no-op: the SPA re-renders from in-memory state, sends no requests, and
+        the run reports success with ZERO captures (field lesson, Ping AIC
+        19 Nov 2026 — a silent empty harvest until the operator hand-nudged
+        the URL with a junk query param). Reload instead when the target is
+        the loaded page.
+        """
+        current = self._current_url(wire)
+        if current and current == page:
+            ctx.evidence.audit(
+                actor=self.name,
+                action="cdpcapture.reload",
+                target=page,
+                detail={
+                    "reason": "target already loaded; a same-document navigate "
+                    "would not re-run the app's data loads"
+                },
+            )
+            wire.command("Page.reload", {"ignoreCache": False})
+            return
+        wire.command("Page.navigate", {"url": page})
+
+    def _current_url(self, wire: CdpWire) -> str:
+        """The page's live URL, or "" when it cannot be read. The caller then
+        falls back to a plain navigate — fail-open to the safe behaviour."""
+        try:
+            res = wire.command(
+                "Runtime.evaluate",
+                {"expression": "location.href", "returnByValue": True},
+                timeout=5,
+            )
+        except Exception:  # noqa: BLE001
+            return ""
+        return str((res.get("result") or {}).get("value") or "")
 
     def _wait_login(self, wire: CdpWire) -> bool:
         deadline = time.time() + max(0, self.login_timeout)
