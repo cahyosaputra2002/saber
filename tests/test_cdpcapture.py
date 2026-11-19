@@ -935,3 +935,47 @@ def test_config_capture_verbs_reach_the_plugin(tmp_path) -> None:
     plugin = CdpCapturePlugin()
     plugin._apply_config(ctx)
     assert plugin.capture_verbs == ["POST", "GET"]
+
+
+# ---------- a vanished POST body must not kill the run ----------------------
+#
+# Field lesson (Ping Identity AIC, 19 Nov 2026): a captured POST whose body the
+# renderer already dropped answers Network.getRequestPostData with
+# "No post data available for the request". Raising there aborted the whole
+# write loop — the eight captures already written survived, but every capture
+# after the offending POST was silently lost. A body-less capture is still
+# useful (headers + URL are what sessionrpc replays), so the failure is
+# recorded and the budget continues.
+
+
+def test_a_vanished_post_body_does_not_abort_the_remaining_captures(
+    tmp_path,
+) -> None:
+    caps = tmp_path / "caps"
+
+    class BodylessWire(FakeWire):
+        def command(self, method, params=None, timeout=10.0):
+            if method == "Network.getRequestPostData":
+                raise RuntimeError("No post data available for the request")
+            return super().command(method, params, timeout)
+
+    wire = BodylessWire(
+        commands={
+            "Network.getAllCookies": {
+                "cookies": [{"name": "SID", "value": "s", "domain": ".wing.com"}]
+            }
+        }
+    ).queue(
+        ev_request("r1", "https://api.wing.com/a", "POST", {"Authorization": "h"}),
+        ev_response("r1", 200),
+        ev_request(
+            "r2", "https://api.wing.com/b", "POST", {"Authorization": "h"}, "x=1"
+        ),
+        ev_response("r2", 200),
+    )
+    ctx = make_ctx(tmp_path, ["*.wing.com"])
+    out = run_ok(plugin_with(wire, tmp_path, outdir=str(caps)), ctx)
+
+    assert out["captures"] == 2
+    assert sorted(p.name for p in caps.glob("*.sh")) == ["api-a.sh", "api-b.sh"]
+    assert "cdpcapture.post_data_unavailable" in audit_actions(ctx)

@@ -625,13 +625,28 @@ class CdpCapturePlugin(SaberPlugin):
                     detail={"reason": f"out of scope: {decision.reason}"},
                 )
                 continue
-            # fetch post data when the event stream omitted it
+            # fetch post data when the event stream omitted it. The body can be
+            # gone by the time we ask (the renderer already dropped it) — CDP
+            # answers "No post data available for the request". That must NOT
+            # abort the run: the headers + URL are what sessionrpc replays, so
+            # the capture is written body-less and the budget continues.
+            # Field lesson (Ping AIC, 19 Nov 2026): raising here killed every
+            # capture queued after the offending POST.
             if rec.postData is None and rec.method != "GET":
-                got = wire.command(
-                    "Network.getRequestPostData",
-                    {"requestId": _rid_for(core, rec)},
-                    timeout=5,
-                ).get("postData")
+                try:
+                    got = wire.command(
+                        "Network.getRequestPostData",
+                        {"requestId": _rid_for(core, rec)},
+                        timeout=5,
+                    ).get("postData")
+                except Exception as exc:  # noqa: BLE001
+                    ctx.evidence.audit(
+                        actor=self.name,
+                        action="cdpcapture.post_data_unavailable",
+                        target=rec.url,
+                        detail={"reason": str(exc)[:200]},
+                    )
+                    got = None
                 if got:
                     rec.postData = got
             out_path.write_text(build_curl(vars_like(rec)), encoding="utf-8")
