@@ -7,8 +7,10 @@ The workflow that produced the engagement's first reportable finding:
      this module); ZERO crafted requests are sent — capture is observation
      of traffic the operator's own browsing generates
   2. requests matching the configured host patterns that carry an
-     Authorization header on a mutating verb over https are REPLAYABLE
-     AUTHENTICATED requests; each becomes one cURL capture file
+     Authorization header on a verb in the configured capture set
+     (mutating by default; GET is opt-in for authorization/IDOR hunting)
+     over https are REPLAYABLE AUTHENTICATED requests; each becomes one
+     cURL capture file
   3. when Network.requestWillBeSentExtraInfo fails to merge (a known CDP
      race that silently dropped the Cookie header from ogads-pa on the
      engagement's first capture run), the Cookie header is SYNTHESIZED
@@ -99,20 +101,25 @@ def is_replayable_auth_request(
     url: str,
     headers: Mapping[str, str],
     auth_headers: Iterable[str] = DEFAULT_AUTH_HEADERS,
+    verbs: Iterable[str] = REPLAYABLE_VERBS,
 ) -> bool:
     """The replayability classifier: an authenticated request is worth a
     capture file only when (a) https — replay of session cookies over http
-    is never the browser path, (b) a MUTATING verb — a GET answer cannot
-    be turned into a write, (c) one of `auth_headers` is present — the
-    signal that this endpoint speaks authenticated RPC, not public API.
-    Preflight OPTIONS never carries credentials and is never captured.
+    is never the browser path, (b) a verb in `verbs` — a GET answer cannot
+    be turned into a write, so mutating-only is the default; an engagement
+    hunting authorization/IDOR opts GET in (an authenticated GET carrying a
+    resource id is exactly what gets replayed to test access control),
+    (c) one of `auth_headers` is present — the signal that this endpoint
+    speaks authenticated RPC, not public API. Preflight OPTIONS never
+    carries credentials and is never captured.
 
     `auth_headers` defaults to the Google Authorization header; a site whose
     session rides in cookies + a CSRF/anti-forgery header (Meta web RPC)
-    passes its own signal (e.g. ["x-fb-friendly-name"])."""
+    passes its own signal (e.g. ["x-fb-friendly-name"]). `verbs` defaults to
+    the mutating set; widening it never relaxes the https/auth-header gates."""
     if not (url or "").lower().startswith("https://"):
         return False
-    if (method or "").upper() not in REPLAYABLE_VERBS:
+    if (method or "").upper() not in {v.upper() for v in verbs}:
         return False
     wanted = {h.lower() for h in auth_headers}
     return any((k or "").lower() in wanted for k in (headers or {}))
@@ -343,10 +350,17 @@ class CdpCaptureCore:
         max_captures: int,
         cookies: list[dict],
         auth_headers: Iterable[str] = DEFAULT_AUTH_HEADERS,
+        verbs: Iterable[str] = REPLAYABLE_VERBS,
     ) -> list[_Rec]:
         """Apply the replayability classifier, cookie synthesis, and the
-        capture budget. Returns records in deterministic order."""
+        capture budget. Returns records in deterministic order.
+
+        `verbs` is the set of HTTP methods worth capturing; the default is
+        the mutating set (write-impact hunting). An engagement testing
+        authorization opts GET in — the request is still gated on https +
+        an auth header."""
         out: list[_Rec] = []
+        wanted_verbs = {v.upper() for v in verbs}
         for rid, rec in sorted(self.records.items()):
             if len(out) >= max_captures:
                 break
@@ -355,7 +369,7 @@ class CdpCaptureCore:
             if not any(host_matches(host_of(rec.url), p) for p in host_patterns):
                 continue
             if not is_replayable_auth_request(
-                rec.method, rec.url, rec.headers, auth_headers
+                rec.method, rec.url, rec.headers, auth_headers, wanted_verbs
             ):
                 continue
             if not any((k or "").lower() == "cookie" for k in rec.headers):
@@ -387,6 +401,7 @@ class CdpCapturePlugin(SaberPlugin):
         outdir: str = DEFAULT_OUTDIR,
         refresh_storage: bool | None = None,
         auth_headers: list[str] | None = None,
+        capture_verbs: list[str] | None = None,
     ) -> None:
         """`wire` injects the CDP session so tests never touch a browser.
 
@@ -397,6 +412,11 @@ class CdpCapturePlugin(SaberPlugin):
         cache, page storage — never cookies) before navigation, to
         re-trigger first-visit RPCs the one-shot flags of which would
         otherwise swallow on revisits.
+
+        `capture_verbs` decides which HTTP methods are harvested. Default
+        is the mutating set (write-impact hunting); an engagement testing
+        authorization/IDOR passes ["POST", "PUT", "PATCH", "DELETE", "GET"]
+        so an authenticated GET carrying a resource id becomes replayable.
         """
         self._wire = wire
         self.pages = list(pages) if pages is not None else list(DEFAULT_PAGES)
@@ -427,6 +447,8 @@ class CdpCapturePlugin(SaberPlugin):
             else list(DEFAULT_AUTH_HEADERS)
         )
         self._explicit_auth_headers = auth_headers is not None
+        self.capture_verbs = list(capture_verbs) if capture_verbs is not None else None
+        self._explicit_verbs = capture_verbs is not None
         self.refresh_storage = bool(refresh_storage)
         # None-sentinel: explicit False must beat config (bool defaults
         # otherwise make "off" indistinguishable from "unset").
@@ -458,6 +480,8 @@ class CdpCapturePlugin(SaberPlugin):
             self.refresh_storage = cfg.cdpcapture_refresh_storage
         if not self._explicit_auth_headers:
             self.auth_headers = list(cfg.cdpcapture_auth_headers)
+        if not self._explicit_verbs and cfg.cdpcapture_capture_verbs:
+            self.capture_verbs = list(cfg.cdpcapture_capture_verbs)
 
     # ---------- main ----------
 
@@ -578,7 +602,11 @@ class CdpCapturePlugin(SaberPlugin):
         # 3. classify + budget
         cookies = wire.command("Network.getAllCookies", timeout=5).get("cookies", [])
         records = core.collect(
-            self.host_patterns, self.max_captures, cookies, self.auth_headers
+            self.host_patterns,
+            self.max_captures,
+            cookies,
+            auth_headers=self.auth_headers,
+            verbs=self.capture_verbs or list(REPLAYABLE_VERBS),
         )
         budget_reached = len(core.records) > 0 and len(records) >= self.max_captures
 

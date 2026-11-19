@@ -336,6 +336,11 @@ DEFAULT_CONFIG = {
             # the header(s) marking a request as authenticated/replayable;
             # default = Google Authorization. Meta web RPC: x-fb-friendly-name.
             "auth_headers": ["authorization"],
+            # which HTTP methods are worth capturing. Default = mutating set
+            # (write-impact hunting). An engagement testing authorization/IDOR
+            # adds "GET" so an authenticated GET with a resource id is
+            # replayable. https + auth-header gates are never relaxed.
+            "capture_verbs": ["POST", "PUT", "PATCH", "DELETE"],
         },
     },
 }
@@ -577,6 +582,13 @@ class GuardrailConfig:
     cdpcapture_refresh_storage: bool = False
     # the header(s) marking a request as authenticated/replayable
     cdpcapture_auth_headers: list = field(default_factory=lambda: ["authorization"])
+    # which HTTP methods are worth capturing. Default = the mutating set
+    # (write-impact hunting). An engagement testing authorization/IDOR adds
+    # "GET": an authenticated GET carrying a resource id is exactly what gets
+    # replayed to test access control. The https + auth-header gates stay.
+    cdpcapture_capture_verbs: list = field(
+        default_factory=lambda: ["POST", "PUT", "PATCH", "DELETE"]
+    )
 
     def warnings(self) -> list[str]:
         """Soft warnings shown at startup. Empty when all defaults are kept."""
@@ -1447,6 +1459,12 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
             cdpcapture_mod.get(
                 "auth_headers",
                 DEFAULT_CONFIG["modules"]["cdpcapture"]["auth_headers"],
+            )
+        ),
+        cdpcapture_capture_verbs=list(
+            cdpcapture_mod.get(
+                "capture_verbs",
+                DEFAULT_CONFIG["modules"]["cdpcapture"]["capture_verbs"],
             )
         ),
     )

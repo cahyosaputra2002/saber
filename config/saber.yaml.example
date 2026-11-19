@@ -426,6 +426,12 @@ modules:
     cdpcapture_refresh_storage: false   # clear SW/cache/page storage per page
                                        # to re-trigger first-visit RPCs
                                        # (cookies are NEVER cleared)
+    # which HTTP methods are worth capturing. Default = mutating set (a GET
+    # answer cannot be turned into a write). An engagement testing
+    # authorization/IDOR adds "GET": an authenticated GET carrying a resource
+    # id is exactly what gets replayed to test access control. The https +
+    # auth-header gates are never relaxed by widening this set.
+    cdpcapture_capture_verbs: ["POST", "PUT", "PATCH", "DELETE"]
     # header(s) that mark a request authenticated/replayable (OR-ed, case-
     # insensitive). Default = Google's Authorization. Meta web RPC carries no
     # Authorization header — use ["x-fb-friendly-name"] there.

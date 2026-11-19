@@ -1024,7 +1024,13 @@ window per halaman), `max_captures` (12), `outdir` (`""` — wajib diisi,
 simpan di luar repo), `refresh_storage` (false), `auth_headers`
 (`["authorization"]` — header yang menandai request terotentikasi/replayable;
 OR, case-insensitive. Situs yang sesinya di cookie + header CSRF tanpa
-`Authorization` — mis. Meta web RPC — memakai `["x-fb-friendly-name"]`).
+`Authorization` — mis. Meta web RPC — memakai `["x-fb-friendly-name"]`),
+`capture_verbs` (`["POST","PUT","PATCH","DELETE"]` — metode yang layak
+dipanen. Default = set mutasi, karena jawaban GET tidak bisa diubah jadi
+tulisan. Engagement yang menguji **otorisasi/IDOR** menambahkan `"GET"`:
+GET terotentikasi yang membawa id sumber daya justru yang direplay untuk
+menguji kontrol akses. Gerbang https + header-auth tidak pernah dilonggarkan
+oleh pelebaran ini).
 
 **`refresh_storage` (field lesson VRP widening):** RPC terotentikasi pada
 permukaan internal sering bersifat **one-shot per state profil** — kunjungan

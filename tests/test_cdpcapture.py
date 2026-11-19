@@ -860,3 +860,78 @@ def test_collect_keeps_a_cookie_from_an_out_of_order_extra_info() -> None:
     out = core.collect(["api.wing.com"], 5, [], auth_headers=["x-fb-friendly-name"])
     assert len(out) == 1
     assert out[0].extra_cookie is True  # real cookie, not synthesized
+
+
+# ---------- capture_verbs: opt-in GET capture for read/authorization replay --
+#
+# cdpcapture shipped mutating-only ("a GET answer cannot be turned into a
+# write"). That gate is correct for write-impact hunting, but blind to the
+# access-control class: an authenticated GET that carries a resource id is
+# exactly what you replay to test authorization/IDOR. Born from the Ping
+# Identity AIC engagement (19 Nov 2026), where the enduser SPA reads everything
+# through Authorization-bearing GETs (/openidm/managed/alpha_user/<uuid>,
+# /iga/governance/...) and the mutating-only gate harvested one endpoint.
+# The verb set is now configurable; the DEFAULT keeps mutating-only.
+
+
+def test_verb_gate_defaults_to_mutating_only() -> None:
+    hs = {"authorization": "Bearer x"}
+    assert is_replayable_auth_request("POST", CAPTURE_URL, hs)
+    assert not is_replayable_auth_request("GET", CAPTURE_URL, hs)
+
+
+def test_verb_gate_can_opt_into_get_for_read_replay() -> None:
+    hs = {"authorization": "Bearer x"}
+    assert is_replayable_auth_request("GET", CAPTURE_URL, hs, verbs=["GET", "POST"])
+    # the https + auth-header gates still apply to a widened verb set
+    assert not is_replayable_auth_request(
+        "GET", "http://api.wing.com/x", hs, verbs=["GET"]
+    )
+    assert not is_replayable_auth_request(
+        "GET", CAPTURE_URL, {"accept": "*/*"}, verbs=["GET"]
+    )
+
+
+def test_collect_can_include_get_when_verbs_configured() -> None:
+    from saber.plugins.cdpcapture import CdpCaptureCore
+
+    core = CdpCaptureCore()
+    core.on_event(
+        ev_request("r1", "https://api.wing.com/v1/me", "GET", {"Authorization": "B"})
+    )
+    core.on_event(
+        ev_request("r2", "https://api.wing.com/v1/other", "GET", {"Accept": "*/*"})
+    )
+
+    # default: GETs are not harvested
+    assert core.collect(["api.wing.com"], 5, []) == []
+    # opt-in: the authenticated GET is captured, the unauthenticated one is not
+    out = core.collect(["api.wing.com"], 5, [], verbs=["POST", "GET"])
+    assert [r.url for r in out] == ["https://api.wing.com/v1/me"]
+
+
+def test_capture_verbs_default_is_mutating_only() -> None:
+    from saber.core.config import load_config
+
+    assert load_config(None).cdpcapture_capture_verbs == [
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+    ]
+
+
+def test_config_capture_verbs_reach_the_plugin(tmp_path) -> None:
+    from saber.core.config import load_config
+
+    cfgfile = tmp_path / "eng.yaml"
+    cfgfile.write_text(
+        'modules:\n  cdpcapture:\n    capture_verbs: ["POST", "GET"]\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(cfgfile)
+    assert cfg.cdpcapture_capture_verbs == ["POST", "GET"]
+    ctx = make_ctx(tmp_path, ["api.wing.com"], config=cfg)
+    plugin = CdpCapturePlugin()
+    plugin._apply_config(ctx)
+    assert plugin.capture_verbs == ["POST", "GET"]
