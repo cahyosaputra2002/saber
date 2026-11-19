@@ -15,6 +15,7 @@ from .scope import ScopeGate
 class ModuleContext:
     """Passed into every plugin run. Plugins must never touch targets directly —
     they route network actions through `scope.check()` first."""
+
     scope: ScopeGate
     evidence: EvidenceStore
     config: GuardrailConfig
@@ -31,7 +32,14 @@ class SaberPlugin(ABC):
     """
 
     name: str = "base"
-    risk_level: str = "active"   # passive | active | exploit
+    risk_level: str = "active"  # passive | active | exploit
+
+    # True for modules whose target is a FILESYSTEM artifact (a capture file or
+    # a directory of captures) rather than a network host. The CLI then passes
+    # such a target through without a host scope check, because the only
+    # meaningful boundary for it is the URL inside the capture — which the
+    # module gates itself, per capture. Host targets are never affected.
+    accepts_capture_paths: bool = False
 
     @abstractmethod
     def run(self, targets: list[str], ctx: ModuleContext) -> dict[str, Any]:

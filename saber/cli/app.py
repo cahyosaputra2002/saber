@@ -112,6 +112,21 @@ def guardrail_report(
             typer.echo(f"[!] {w}")
 
 
+def _is_path_target(target: str) -> bool:
+    """True when a CLI target is a filesystem artifact (a capture file or a
+    directory of captures) rather than a network host.
+
+    Only consulted for modules that declare ``accepts_capture_paths``. A
+    missing path still looks like a capture when it ends in ``.sh`` so the
+    module can report "capture file not found" instead of the CLI silently
+    host-resolving a filename.
+    """
+    t = (target or "").strip()
+    if not t or "://" in t:
+        return False
+    return Path(t).exists() or t.lower().endswith(".sh")
+
+
 def _notify_after_scan(store: "EvidenceStore", cfg: "GuardrailConfig") -> None:
     """Opt-in Telegram ping for findings at/above notify_min_severity.
 
@@ -182,9 +197,28 @@ def scan(
 
     # Expand CIDR targets into individual hosts first, so scanning
     # 10.10.14.0/24 hits every box, not just the network address.
+    requested = [m.strip() for m in modules.split(",") if m.strip()]
+    unknown = [m for m in requested if not registry.get(m)]
+    if unknown:
+        typer.echo(f"[!] unknown module(s): {', '.join(unknown)}")
+        typer.echo(f"[i] available: {', '.join(registry.names())}")
+        raise typer.Exit(code=2)
+    # A module may declare that it consumes FILESYSTEM targets (capture files /
+    # a directory of them). Such a target is passed through without a host
+    # scope check, because the only meaningful boundary is the URL inside the
+    # capture — and the module gates that itself, per capture. Nothing else is
+    # relaxed: every host target still goes through the gate below.
+    accepts_paths = any(
+        getattr(registry.get(m), "accepts_capture_paths", False) for m in requested
+    )
+
     targets = ScopeGate.expand_targets(targets)
     allowed: list[str] = []
     for t in targets:
+        if accepts_paths and _is_path_target(t):
+            typer.echo(f"  [+] {t}: filesystem target (module gates each capture URL)")
+            allowed.append(t)
+            continue
         d = gate.check(t)
         typer.echo(f"  [{'+' if d else 'x'}] {d.target}: {d.reason}")
         if d:
@@ -200,13 +234,6 @@ def scan(
         target=",".join(allowed),
         detail={"dry_run": dry_run, "yes": yes, "count": len(allowed)},
     )
-
-    requested = [m.strip() for m in modules.split(",") if m.strip()]
-    unknown = [m for m in requested if not registry.get(m)]
-    if unknown:
-        typer.echo(f"[!] unknown module(s): {', '.join(unknown)}")
-        typer.echo(f"[i] available: {', '.join(registry.names())}")
-        raise typer.Exit(code=2)
 
     confirmed = dry_run or yes or cfg.yes_mode
     for name in requested:

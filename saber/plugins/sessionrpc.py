@@ -646,6 +646,10 @@ class SessionRpcPlugin(SaberPlugin):
     risk_level = (
         "exploit"  # replays captured authenticated traffic: gated like hydra/mimikatz
     )
+    # Targets may be capture files / a directory of *.sh: the CLI must hand
+    # them over instead of treating them as hosts (each capture's URL is
+    # scope-gated in _load, which is the boundary that actually matters).
+    accepts_capture_paths = True
 
     def __init__(
         self,

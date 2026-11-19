@@ -1016,6 +1016,13 @@ audit log + evidence (severity info, **tanpa nilai header** — file capture
 yang memegang sesi). Modul `active` risk: browser mengirim request halaman
 seperti browsing manual, jadi tetap butuh engagement scope.
 
+**Dua jalur kehilangan capture yang sudah ditutup (19 Nov 2026):** (1) nama
+file capture membawa digest pendek dari metode+URL lengkap, jadi dua request
+berbeda ke path yang sama tidak lagi saling menimpa; (2) bila halaman tujuan
+**sudah** termuat di tab, modul memuat ulang (`cdpcapture.reload`) alih-alih
+`Page.navigate` — navigasi same-document tidak menjalankan ulang pemuatan data
+aplikasi dan dulu menghasilkan panen kosong tanpa error.
+
 Config: `modules.cdpcapture` — `pages` (daftar URL halaman; host telanjang
 jadi `https://host`), `host_patterns` (`*.clients6.google.com` — pola
 tangkap, bukan scope gate), `cdp_port` (9223), `login_cookie` (SAPISID),
@@ -1146,7 +1153,7 @@ Scope gate (dan semua modul) menerima bentuk berikut:
 | IPv6 | `[2001:db8::1]` | wajib kurung siku |
 | CIDR | `10.10.14.0/24` | auto-expand jadi 254 host (skip `.0`/`.255`) |
 | GitHub owner | `github.com/acme` | **hanya ghrecon** — bukan hostname |
-| File capture | `C:\captures\rpc.sh` | **hanya sessionrpc (pemakaian programatik)** — path ke capture cURL (folder = semua `*.sh`); lewat CLI, target = host dan capture diambil dari `sessionrpc_captures_dir`; URL di dalam capture yang di-scope-gate |
+| File capture | `C:\captures\rpc.sh` | **hanya sessionrpc** — path ke capture cURL (folder = semua `*.sh`); diterima langsung oleh CLI sejak 19 Nov 2026 (modul menandai `accepts_capture_paths`, jadi path file/folder dilewatkan tanpa cek host — URL di dalam capture yang di-scope-gate per capture); target host tetap sah dan capture dicari di `sessionrpc_captures_dir` |
 | Halaman browser | `www.wing.com` / `https://www.wing.com/` | **cdpcapture** — host telanjang jadi `https://host`; navigasi + panen request terotentikasi dari sesi Chrome operator |
 
 **Bare host (tanpa scheme):** modul web (vulnscan, nikto, xray, webexplore)

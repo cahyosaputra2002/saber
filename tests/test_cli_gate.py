@@ -225,3 +225,53 @@ def test_missing_config_file_defaults_to_dry_run(
     assert result.exit_code == 0
     assert plugin.ran is True
     assert plugin.dry_run is True
+
+
+# ---------- filesystem targets (capture files) for path-consuming modules -----
+#
+# Field lesson (Ping Identity AIC, 19 Nov 2026): `saber scan --modules
+# sessionrpc <capture.sh>` was impossible — the CLI scope-gates EVERY target as
+# a network host, so the capture path died as "unresolvable host: c" before the
+# module ever saw it, and the operator had to stage a directory and pass the
+# hostname instead. A module that declares `accepts_capture_paths` now receives
+# the path as-is; that module gates the URL inside each capture, which is the
+# boundary that actually matters. Host targets stay gated exactly as before.
+
+
+class PathPlugin(FakePlugin):
+    accepts_capture_paths = True
+
+
+def test_capture_path_target_reaches_a_path_consuming_module(
+    scope_file, restore_modules, monkeypatch, tmp_path
+):
+    originals = restore_modules
+    originals["sessionrpc"] = cli.registry._plugins.get("sessionrpc")
+    plugin = PathPlugin("sessionrpc", "exploit")
+    cli.registry._plugins["sessionrpc"] = plugin
+    monkeypatch.setattr(cli, "_load_modules", lambda: None)
+
+    cap = tmp_path / "cap.sh"
+    cap.write_text("curl 'https://api.wing.com/x'", encoding="utf-8")
+
+    result = _run(str(cap), "--modules", "sessionrpc", "--yes", scope_file=scope_file)
+
+    assert result.exit_code == 0
+    assert plugin.ran is True
+    assert "filesystem target" in result.output
+
+
+def test_path_target_is_still_gated_for_host_modules(
+    scope_file, restore_modules, monkeypatch, tmp_path
+):
+    plugin = _patch("rdns", "passive", restore_modules)
+    monkeypatch.setattr(cli, "_load_modules", lambda: None)
+
+    cap = tmp_path / "cap.sh"
+    cap.write_text("curl 'https://api.wing.com/x'", encoding="utf-8")
+
+    result = _run(str(cap), "--modules", "rdns", scope_file=scope_file)
+
+    assert result.exit_code == 2
+    assert "no targets in scope" in result.output
+    assert plugin.ran is False
