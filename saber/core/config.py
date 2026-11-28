@@ -27,6 +27,23 @@ DEFAULT_CONFIG = {
             "yes_mode": False,  # auto-confirm the whole session
             "dry_run_default": True,
         },
+        "scan": {
+            # Hard cap on how many hosts a single CIDR may expand into. A
+            # mistyped /8 would otherwise be 16.7M targets in one run.
+            "max_expand_hosts": 2048,
+        },
+        "tools": {
+            # Checksum policy for bundled binaries under tools/:
+            # off | warn | require
+            "verify": "warn",
+            "lock_path": "",
+        },
+        "llm": {
+            # Sending findings to a non-loopback model endpoint is an explicit
+            # decision, and it is redacted unless turned off.
+            "allow_remote": False,
+            "redact_remote": True,
+        },
         "audit_log": {
             "enabled": True,  # evidence + audit logging (SOFT per operator)
             "hash_artifacts": True,
@@ -333,6 +350,9 @@ DEFAULT_CONFIG = {
             "max_captures": 12,
             "outdir": "",
             "refresh_storage": False,
+            # Encrypt capture files (they carry live session cookies). Needs
+            # the optional `cryptography` package; off = plaintext but 0600.
+            "encrypt": False,
             # the header(s) marking a request as authenticated/replayable;
             # default = Google Authorization. Meta web RPC: x-fb-friendly-name.
             "auth_headers": ["authorization"],
@@ -357,6 +377,13 @@ class GuardrailConfig:
     dry_run_default: bool = True
     audit_enabled: bool = True
     hash_artifacts: bool = True
+    # --- hardening knobs (added with the November hardening pass) ---
+    max_expand_hosts: int = 2048
+    tools_verify: str = "warn"
+    tools_lock_path: str = ""
+    llm_allow_remote: bool = False
+    llm_redact_remote: bool = True
+    cdpcapture_encrypt: bool = False
     msfrpc_host: str = "127.0.0.1"
     msfrpc_port: int = 55552
     msfrpc_ssl: bool = True
@@ -603,6 +630,15 @@ class GuardrailConfig:
             out.append("--yes mode active: entire session auto-confirmed")
         if not self.audit_enabled:
             out.append("AUDIT LOG DISABLED — no evidence trail will be kept")
+        if self.tools_verify == "off":
+            out.append("bundled-tool checksum verification OFF (tools/ unverified)")
+        if self.tools_verify == "warn":
+            out.append("bundled-tool checksums are only warned about, not enforced")
+        if self.llm_allow_remote and not self.llm_redact_remote:
+            out.append(
+                "LLM egress to a REMOTE endpoint with redaction OFF — client "
+                "findings are sent verbatim"
+            )
         return out
 
 
@@ -673,7 +709,7 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
     sessionrpc_mod = mods.get("sessionrpc") or {}
     cdpcapture_mod = mods.get("cdpcapture") or {}
 
-    return GuardrailConfig(
+    cfg = GuardrailConfig(
         enabled=bool(
             br.get("enabled", DEFAULT_CONFIG["guardrails"]["blast_radius"]["enabled"])
         ),
@@ -1468,3 +1504,38 @@ def load_config(path: str | Path | None = None) -> GuardrailConfig:
             )
         ),
     )
+    # Hardening knobs live in their own sections; wiring them here (rather than
+    # inside the call above) keeps the diff readable and the defaults obvious.
+    scan_g = g.get("scan") or {}
+    tools_g = g.get("tools") or {}
+    llm_g = g.get("llm") or {}
+    cfg.max_expand_hosts = int(
+        scan_g.get("max_expand_hosts",
+                   DEFAULT_CONFIG["guardrails"]["scan"]["max_expand_hosts"])
+    )
+    cfg.tools_verify = str(
+        tools_g.get("verify", DEFAULT_CONFIG["guardrails"]["tools"]["verify"])
+    ).lower()
+    if cfg.tools_verify not in ("off", "warn", "require"):
+        raise ValueError(
+            f"guardrails.tools.verify must be off|warn|require, got "
+            f"{cfg.tools_verify!r}"
+        )
+    cfg.tools_lock_path = str(
+        tools_g.get("lock_path", DEFAULT_CONFIG["guardrails"]["tools"]["lock_path"])
+    )
+    cfg.llm_allow_remote = bool(
+        llm_g.get("allow_remote",
+                  DEFAULT_CONFIG["guardrails"]["llm"]["allow_remote"])
+    )
+    cfg.llm_redact_remote = bool(
+        llm_g.get("redact_remote",
+                  DEFAULT_CONFIG["guardrails"]["llm"]["redact_remote"])
+    )
+    cfg.cdpcapture_encrypt = bool(
+        cdpcapture_mod.get("encrypt",
+                           DEFAULT_CONFIG["modules"]["cdpcapture"]["encrypt"])
+    )
+    if cfg.max_expand_hosts < 1:
+        raise ValueError("guardrails.scan.max_expand_hosts must be >= 1")
+    return cfg

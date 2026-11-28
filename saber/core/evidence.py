@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .securefile import harden_file
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -82,6 +84,11 @@ class EvidenceStore:
             self._conn = sqlite3.connect(str(self.path))
             self._conn.executescript(SCHEMA)
             self._conn.commit()
+            # The evidence DB holds every finding and target string for the
+            # engagement; keep it owner-only (no-op on Windows, where the
+            # default ACL is already per-user).
+            for suffix in ("", "-journal", "-wal"):
+                harden_file(f"{self.path}{suffix}")
         else:
             self._conn = None  # type: ignore[assignment]
 

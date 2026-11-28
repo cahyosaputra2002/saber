@@ -22,8 +22,19 @@ from typing import Callable
 
 # saber/core/binary.py -> saber/ -> project root.
 TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
+_TOOLS_POLICY = {"verify": None, "lock_path": None}
 
 Runner = Callable[[list[str], int], subprocess.CompletedProcess]
+
+
+def configure_tools_policy(*, verify: str, lock_path: str | None = None) -> None:
+    """Set the active scan's configured bundled-tool verification policy."""
+    from .tools_lock import MODES
+
+    if verify not in MODES:
+        raise ValueError("guardrails.tools.verify must be off|warn|require")
+    _TOOLS_POLICY["verify"] = verify
+    _TOOLS_POLICY["lock_path"] = lock_path or None
 
 
 def find_binary(name: str, binary: str | None = None,
@@ -48,9 +59,28 @@ def find_binary(name: str, binary: str | None = None,
 
 
 def run_binary(argv: list[str], timeout: int,
-               cwd: str | None = None) -> subprocess.CompletedProcess:
+               cwd: str | None = None,
+               verify: str | None = None) -> subprocess.CompletedProcess:
     """Default subprocess runner. Tests never call this — they inject a fake.
-    `cwd` is used by tools (nikto) that must run from their own directory."""
+
+    `cwd` is used by tools (nikto) that must run from their own directory.
+    `verify` selects the bundled-binary checksum policy ("off" | "warn" |
+    "require"). When omitted, `SABER_TOOLS_VERIFY` overrides the active scan
+    config, then the default "warn" applies. Verification happens here because
+    this is the single choke point every shell-out plugin passes through.
+    """
+    from .tools_lock import enforce
+
+    env_verify = os.environ.get("SABER_TOOLS_VERIFY")
+    mode = verify if verify is not None else (
+        env_verify if env_verify is not None else _TOOLS_POLICY["verify"] or "warn"
+    )
+    lock_path = _TOOLS_POLICY["lock_path"]
+    enforce(argv[0], TOOLS_DIR, lock_path, mode)
+    # For interpreter invocations, argv[0] is the system Python executable.
+    # Verify the bundled script itself as well, when it is passed directly.
+    if len(argv) > 1 and Path(argv[1]).suffix.lower() == ".py":
+        enforce(argv[1], TOOLS_DIR, lock_path, mode)
     return subprocess.run(
         argv, capture_output=True, timeout=timeout, text=True,
         encoding="utf-8", errors="replace", cwd=cwd,
