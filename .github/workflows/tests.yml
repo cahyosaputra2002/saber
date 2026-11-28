@@ -27,6 +27,33 @@ jobs:
       - name: Run tests
         run: python -m pytest tests/ -q
 
+  # Windows is the primary development platform (tools/ ships .exe binaries,
+  # subprocess quoting, temp-dir ACLs and path handling all differ from Linux).
+  # Linux-only CI let a whole class of failures through: a stale
+  # %TEMP%\pytest-of-<user> ACL turned 854 tests into PermissionError here
+  # while CI stayed green.
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run tests (fresh temp root, never the user's %TEMP%)
+        run: python -m pytest tests/ -q --basetemp=.pytest_tmp_ci
+      - name: CLI responds
+        run: |
+          python -m saber --help
+          python -m saber doctor || true
+
   # Fast import + syntax gate: a broken import kills every test anyway, so
   # surface it as its own check with a clear name.
   import-check:
@@ -42,6 +69,8 @@ jobs:
           pip install -r requirements.txt
       - name: Import every module
         run: |
-          python -c "import saber, saber.cli.app, saber.core.config, saber.core.evidence, saber.core.llm, saber.core.msf, saber.core.report, saber.core.scope, saber.plugins.exploit, saber.plugins.recon, saber.plugins.triage, saber.plugins.vulnscan"
+          python -c "import saber, saber.cli.app, saber.core.config, saber.core.evidence, saber.core.llm, saber.core.msf, saber.core.redact, saber.core.report, saber.core.scope, saber.core.securefile, saber.core.tools_lock, saber.plugins.exploit, saber.plugins.recon, saber.plugins.triage, saber.plugins.vulnscan"
       - name: CLI responds
-        run: python -m saber --help
+        run: |
+          python -m saber --help
+          python -m saber doctor || true

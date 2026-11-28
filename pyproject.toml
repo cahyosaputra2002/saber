@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "saber"
+version = "0.1.0"
+description = "Active pentesting orchestration toolkit (AUTHORIZED USE ONLY)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary - see LICENSE" }
+dependencies = [
+    "typer>=0.9",
+    "pyyaml>=6.0",
+    "pymetasploit3>=1.0.6",
+    "websocket-client>=1.6.0",
+]
+
+[project.optional-dependencies]
+# Only needed to encrypt capture files at rest; plaintext captures are still
+# written owner-only (0600) without it.
+crypto = ["cryptography>=42"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+saber = "saber.cli.app:main"
+
+[tool.setuptools.packages.find]
+include = ["saber*"]
+
+[tool.pytest.ini_options]
+# Without this, `pytest` from the repo root descends into tools/ (vendored
+# sqlmap/nmap own test suites) and dies on an import error before running a
+# single Saber test.
+testpaths = ["tests"]
+norecursedirs = ["tools", ".venv", ".git", "evals", "docs", ".pytest_tmp*"]
+# No addopts: a duplicated -q (pyproject + command line) becomes -qq,
+# which silently suppresses the pass/fail summary the operator needs.

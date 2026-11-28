@@ -52,6 +52,61 @@ allowed CIDR is in scope, regardless of its name.** Operators are responsible
 for the CIDRs they list — a DNS rebinding or attacker-controlled record inside a
 trusted range will pass the gate.
 
+## Hardening knobs (added November 2026)
+
+Five gaps were closed after a review of the tool's edges — the places where a
+client engagement actually breaks, as opposed to the architecture.
+
+| Knob | Default | What it does |
+|---|---|---|
+| `guardrails.scan.max_expand_hosts` (or `--max-hosts`) | `2048` | Refuses a CIDR that would put more than N hosts in one run. A mistyped `/8` is 16.7M targets, 16.7M scope checks and 16.7M audit rows — it used to just try. |
+| `guardrails.tools.verify` | `warn` | `off` / `warn` / `require` checksum policy for executables and Python scripts under `tools/`. Enforced inside `core/binary.run_binary`, the single choke point every shell-out plugin passes through. |
+| `guardrails.llm.allow_remote` / `redact_remote` | `false` / `true` | Triage may only talk to a non-loopback model when explicitly allowed, and the prompt is redacted (IPs, hostnames, tokens → `<ip:1>`, `<host:2>`, …) with a local placeholder map to restore the answer. |
+| `modules.cdpcapture.encrypt` | `false` | Capture files (live session cookies) are always written `0600`/`0700`; set this to also encrypt them. Needs the optional `cryptography` package — missing library or missing `SABER_CAPTURE_KEY` is a hard error, never a silent plaintext fallback. |
+| Evidence DB | — | `saber.db` and its `-journal`/`-wal` siblings are tightened to owner-only on POSIX at creation. |
+
+### Tooling that goes with them
+
+```bash
+# readiness check: deps, scope, tools, checksums, db perms, egress, plugins
+python -m saber doctor
+
+# pin bundled executables and Python scripts, then verify (offline)
+python -m saber tools lock
+python -m saber tools verify --strict
+```
+
+`tools.lock.json` is meant to be committed: it records the shipped executables
+and Python scripts and is what `verify` compares against. Under `require`, a
+mismatch or unknown verification mode stops execution rather than silently
+falling back to a weaker policy.
+
+### IPv6
+
+The scope gate resolves and matches IPv6 the same way it does IPv4 now. Before
+this pass, `[2001:db8::5]:443` normalized to `'['`, which was unresolvable and
+therefore denied — fail-closed, but it made every IPv6 engagement impossible
+without saying so.
+
+### Plugin discovery
+
+`python -m saber` imports every module in `saber/plugins` instead of walking a
+hand-written `_MODULES` list. Two plugins (`php2shell`, `php2shell-defend`) were
+already in the repo and unreachable because nobody had added them to that list —
+their own tests passed, since tests import the module directly.
+
+### Packaging
+
+`pyproject.toml` adds the missing package metadata, `saber` console script, and
+the `testpaths` setting that keeps `pytest` from descending into `tools/`
+(vendored sqlmap/nmap test suites) when run from the repo root. Optional extra:
+`pip install -e '.[crypto]'` for capture encryption.
+
+CI now runs on `windows-latest` as well as Ubuntu. Windows is where the tool is
+actually developed, and the Linux-only matrix could not see `.exe` resolution,
+subprocess quoting, or the temp-directory ACL failure that turned 854 tests into
+`PermissionError` locally while CI stayed green.
+
 ## Usage
 
 Engagement data (scope files, `saber.yaml`, `saber.db`, reports) lives outside this repo in a sibling `saber-engagements/<name>/` directory — see `CARA_PAKAI.md`. The examples below run from the repo root and point at `../saber-engagements/<name>/`.
