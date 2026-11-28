@@ -13,6 +13,7 @@ from ..core import (
     GuardrailConfig,
     ModuleContext,
     Scope,
+    ScopeExpansionError,
     ScopeGate,
     load_config,
 )
@@ -24,43 +25,28 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-_MODULES = [
-    # phase 1-4 (foundation)
-    "saber.plugins.recon",
-    "saber.plugins.vulnscan",
-    "saber.plugins.exploit",
-    "saber.plugins.triage",
-    # tool integrations
-    "saber.plugins.nmap",
-    "saber.plugins.nikto",
-    "saber.plugins.gobuster",
-    "saber.plugins.webexplore",
-    "saber.plugins.xray",
-    "saber.plugins.ghrecon",
-    "saber.plugins.sqlmap",
-    "saber.plugins.capture",
-    "saber.plugins.mimikatz",
-    "saber.plugins.burp",
-    "saber.plugins.routeros",
-    "saber.plugins.rdns",
-    "saber.plugins.ctlogs",
-    "saber.plugins.probe",
-    "saber.plugins.hydra",
-    "saber.plugins.php2shell",
-    "saber.plugins.php2shell_defend",
-    "saber.plugins.wpauth",
-    "saber.plugins.wpa",
-    "saber.plugins.hashcrack",
-    "saber.plugins.webverify",
-    "saber.plugins.frameaudit",
-    "saber.plugins.deepdiver",
-    "saber.plugins.wireless",
-    "saber.plugins.accesscontrol",
-    "saber.plugins.programheader",
-    "saber.plugins.crossaccount",
-    "saber.plugins.sessionrpc",
-    "saber.plugins.cdpcapture",
-]
+# Plugin discovery: every module in saber/plugins is imported so it registers
+# itself. This used to be a hand-maintained _MODULES list — adding a plugin
+# without editing that list left it silently unavailable while its own tests
+# (which import the module directly) still passed. Discovery removes that trap.
+_PLUGIN_PACKAGE = "saber.plugins"
+
+
+def _discover_modules() -> list[str]:
+    """Importable module names inside saber.plugins, sorted, stable."""
+    import pkgutil
+
+    import saber.plugins as pkg
+
+    names = []
+    for info in pkgutil.iter_modules(pkg.__path__):
+        if info.name.startswith("_"):
+            continue
+        names.append(f"{_PLUGIN_PACKAGE}.{info.name}")
+    return sorted(names)
+
+
+_MODULES = _discover_modules()
 
 
 def _load_modules() -> None:
@@ -112,19 +98,26 @@ def guardrail_report(
             typer.echo(f"[!] {w}")
 
 
+def _apply_tool_policy(cfg: "GuardrailConfig") -> None:
+    """Install the engagement's binary verification policy for this scan."""
+    from ..core.binary import configure_tools_policy
+
+    configure_tools_policy(verify=cfg.tools_verify, lock_path=cfg.tools_lock_path)
+
+
 def _is_path_target(target: str) -> bool:
     """True when a CLI target is a filesystem artifact (a capture file or a
     directory of captures) rather than a network host.
 
     Only consulted for modules that declare ``accepts_capture_paths``. A
-    missing path still looks like a capture when it ends in ``.sh`` so the
-    module can report "capture file not found" instead of the CLI silently
-    host-resolving a filename.
+    missing path still looks like a capture when it ends in ``.sh`` or
+    ``.sh.enc`` so the module can report "capture file not found" instead of
+    the CLI silently host-resolving a filename.
     """
     t = (target or "").strip()
     if not t or "://" in t:
         return False
-    return Path(t).exists() or t.lower().endswith(".sh")
+    return Path(t).exists() or t.lower().endswith((".sh", ".sh.enc"))
 
 
 def _notify_after_scan(store: "EvidenceStore", cfg: "GuardrailConfig") -> None:
@@ -171,11 +164,17 @@ def scan(
     yes: bool = typer.Option(
         False, help="Auto-confirm every exploit this session (SOFT guardrail)"
     ),
+    max_hosts: int | None = typer.Option(
+        None,
+        help="Cap on hosts a single CIDR may expand into "
+        "(default: guardrails.scan.max_expand_hosts)",
+    ),
 ) -> None:
     """Run active modules against targets (scope-gated)."""
     _load_modules()
     gate = ScopeGate(Scope.from_file(scope_file))
     cfg = load_config(config_file) if config_file.exists() else load_config()
+    _apply_tool_policy(cfg)
     # An explicit flag wins; otherwise the engagement config decides. The
     # config field exists specifically so a plain `saber scan` plans instead
     # of touching the wire — honoring it is a compliance contract, not a
@@ -191,7 +190,7 @@ def scan(
         yes_mode=yes or cfg.yes_mode,
     )
 
-    typer.echo(f"saber {__version__} — guardrail warnings:")
+    typer.echo(f"saber {__version__} - guardrail warnings:")
     for w in cfg.warnings():
         typer.echo(f"  [!] {w}")
 
@@ -212,7 +211,14 @@ def scan(
         getattr(registry.get(m), "accepts_capture_paths", False) for m in requested
     )
 
-    targets = ScopeGate.expand_targets(targets)
+    try:
+        targets = ScopeGate.expand_targets(
+            targets, max_hosts=max_hosts if max_hosts is not None
+            else cfg.max_expand_hosts,
+        )
+    except ScopeExpansionError as exc:
+        typer.echo(f"[x] {exc}")
+        raise typer.Exit(code=2) from exc
     allowed: list[str] = []
     for t in targets:
         if accepts_paths and _is_path_target(t):
@@ -491,5 +497,233 @@ def report(
     typer.echo("\n" + render_markdown(rep).split("## Engagement scope")[0].rstrip())
 
 
-if __name__ == "__main__":
+# --------------------------------------------------------------------- tools --
+tools_app = typer.Typer(help="Bundled-tool integrity (checksum lock).",
+                        no_args_is_help=True)
+app.add_typer(tools_app, name="tools")
+
+
+def _tools_dir() -> Path:
+    from ..core.binary import TOOLS_DIR
+
+    return TOOLS_DIR
+
+
+@tools_app.command("lock")
+def tools_lock(
+    lock: Path | None = typer.Option(None, help="Lock file path (default: tools.lock.json)"),
+    min_bytes: int = typer.Option(4096, help="Ignore files smaller than this"),
+) -> None:
+    """Hash bundled executables and Python scripts into the lock file."""
+    from ..core import tools_lock as tl
+
+    tdir = _tools_dir()
+    if not tdir.exists():
+        typer.echo(f"[x] tools directory not found: {tdir}")
+        raise typer.Exit(code=1)
+    entries = tl.scan_tools(tdir, min_bytes=min_bytes)
+    if not entries:
+        typer.echo("[!] no candidate tool files found; nothing locked")
+        raise typer.Exit(code=1)
+    path = tl.write_lock(entries, lock or tdir.parent / tl.LOCK_FILENAME, tdir)
+    typer.echo(f"[+] locked {len(entries)} file(s) -> {path}")
+    typer.echo("[i] commit this file; `saber tools verify` checks against it")
+
+
+@tools_app.command("verify")
+def tools_verify(
+    lock: Path | None = typer.Option(None, help="Lock file path"),
+    strict: bool = typer.Option(
+        False, help="Also fail on bundled tool files missing from the lock"
+    ),
+) -> None:
+    """Check bundled executables and Python scripts against the lock."""
+    from ..core import tools_lock as tl
+
+    tdir = _tools_dir()
+    lock_path = lock or tdir.parent / tl.LOCK_FILENAME
+    if not lock_path.exists():
+        typer.echo(f"[x] no lock file at {lock_path} - run `saber tools lock` first")
+        raise typer.Exit(code=1)
+    entries = tl.load_lock(lock_path, tdir)
+    bad = 0
+    for rel, expected in sorted(entries.items()):
+        path = tdir / rel
+        if not path.exists():
+            typer.echo(f"  [x] {rel}: listed in lock but missing on disk")
+            bad += 1
+            continue
+        try:
+            actual = tl.sha256_file(path)
+        except OSError as exc:
+            typer.echo(f"  [x] {rel}: cannot hash ({exc})")
+            bad += 1
+            continue
+        if actual.lower() == expected.lower():
+            typer.echo(f"  [+] {rel}")
+        else:
+            typer.echo(f"  [x] {rel}: sha256 mismatch")
+            bad += 1
+    if strict:
+        for rel in sorted(set(tl.scan_tools(tdir)) - set(entries)):
+            typer.echo(f"  [!] {rel}: not locked")
+            bad += 1
+    typer.echo(
+        f"[i] {len(entries)} locked, {bad} problem(s)"
+        + (" - MISMATCH IS A STOP SIGN" if bad else " - all clean")
+    )
+    if bad:
+        raise typer.Exit(code=1)
+
+
+# -------------------------------------------------------------------- doctor --
+@app.command()
+def doctor(
+    scope_file: Path = typer.Option(Path("scope.yaml"), help="Scope file to check"),
+    config_file: Path = typer.Option(Path("saber.yaml"), help="Config file to check"),
+    db: Path = typer.Option(Path("saber.db"), help="Evidence DB to check"),
+) -> None:
+    """Check this machine's readiness before an engagement (sends no traffic)."""
+    import platform
+    import shutil
+    import sys
+
+    from ..core import tools_lock as tl
+    from ..core.redact import is_local_endpoint
+    from ..core.securefile import file_is_private
+
+    fails = 0
+
+    def line(status: str, text: str) -> None:
+        nonlocal fails
+        if status == "FAIL":
+            fails += 1
+        typer.echo(f"  [{status}] {text}")
+
+    typer.echo(f"saber {__version__} — doctor\n")
+
+    typer.echo("runtime")
+    line("OK" if sys.version_info >= (3, 10) else "FAIL",
+         f"python {platform.python_version()} on {platform.platform()}")
+    for mod, why in (("typer", "CLI"), ("yaml", "scope/config"),
+                     ("pymetasploit3", "exploit module"),
+                     ("websocket_client", "cdpcapture")):
+        try:
+            __import__(mod)
+            line("OK", f"dependency {mod} ({why})")
+        except ImportError:
+            line("WARN", f"dependency {mod} missing — {why} will not work")
+
+    typer.echo("\nconfig")
+    cfg = load_config(config_file) if config_file.exists() else load_config()
+    line("OK" if config_file.exists() else "WARN",
+         f"config {config_file}" if config_file.exists()
+         else "defaults only (no saber.yaml)")
+    line("OK", f"CIDR expand cap: {cfg.max_expand_hosts:,} hosts per run")
+    line("OK" if cfg.tools_verify != "off" else "WARN",
+         f"bundled-tool checksum policy: {cfg.tools_verify}")
+    line("OK" if cfg.audit_enabled else "FAIL",
+         f"audit log {'enabled' if cfg.audit_enabled else 'DISABLED'}")
+    for w in cfg.warnings():
+        line("WARN", w)
+
+    typer.echo("\nscope")
+    if scope_file.exists():
+        try:
+            sc = Scope.from_file(scope_file)
+            line("OK", f"{scope_file}: {len(sc.allow)} allow, {len(sc.deny)} deny")
+            if not sc.allow:
+                line("WARN", "allow list is empty - every target will be refused")
+        except Exception as exc:  # noqa: BLE001 - the operator needs the message
+            line("FAIL", f"{scope_file} unreadable: {exc}")
+    else:
+        line("WARN", f"no scope file at {scope_file} - scans will refuse every target")
+
+    typer.echo("\ntools")
+    tdir = _tools_dir()
+    if tdir.exists():
+        bins = tl.scan_tools(tdir)
+        size = sum(f.stat().st_size for f in tdir.rglob("*") if f.is_file())
+        line("OK", f"{tdir} - {len(bins)} locked candidates, {size / 1048576:.0f} MB")
+        lock_path = tdir.parent / tl.LOCK_FILENAME
+        if lock_path.exists():
+            try:
+                lock = tl.load_lock(lock_path, tdir)
+            except ValueError as exc:
+                lock = {}
+                line("FAIL", str(exc))
+            mismatch = 0
+            for rel, expected in lock.items():
+                path = tdir / rel
+                try:
+                    if path.exists() and tl.sha256_file(path).lower() != expected.lower():
+                        mismatch += 1
+                except OSError:
+                    mismatch += 1
+            unlocked = len(set(bins) - set(lock))
+            line("FAIL" if mismatch else "OK",
+                 f"lock: {len(lock)} pinned, {mismatch} mismatch, "
+                 f"{unlocked} unlocked tool file(s)")
+            if unlocked and not mismatch:
+                line("WARN", "some bundled tool files are unpinned - run `saber tools lock`")
+        else:
+            line("WARN", f"no {tl.LOCK_FILENAME} - bundled tool files unverified")
+    else:
+        line("WARN", f"no tools directory at {tdir} (PATH binaries will be used)")
+    for name in ("nmap", "nikto", "gobuster", "sqlmap", "hydra", "tshark"):
+        found = shutil.which(name)
+        line("OK" if found else "WARN", f"{name}: {found or 'not on PATH'}")
+
+    typer.echo("\nevidence")
+    if db.exists():
+        private = file_is_private(db)
+        line("OK", f"{db} ({db.stat().st_size:,} bytes)")
+        if __import__("os").name != "posix":
+            line("OK", "db permissions: per-user ACL (Windows default)")
+        else:
+            line("OK" if private else "WARN",
+                 "db permissions " + ("owner-only" if private
+                                      else "group/world readable"))
+    else:
+        line("OK", f"{db} not created yet (first run creates it)")
+
+    typer.echo("\nllm / egress")
+    local = is_local_endpoint(cfg.llm_base_url)
+    line("OK" if (local or cfg.llm_allow_remote) else "WARN",
+         f"{cfg.llm_base_url} ({'loopback' if local else 'REMOTE'})")
+    if not local and not cfg.llm_allow_remote:
+        line("WARN", "remote endpoint without llm_allow_remote - triage will refuse")
+    line("OK" if (local or cfg.llm_redact_remote) else "WARN",
+         f"remote prompt redaction: {'on' if cfg.llm_redact_remote else 'OFF'}")
+
+    typer.echo("\ncaptures")
+    if cfg.cdpcapture_outdir:
+        line("OK", f"outdir {cfg.cdpcapture_outdir}")
+        line("OK", "encryption " + ("on" if cfg.cdpcapture_encrypt
+                                    else "off (files written 0600)"))
+    else:
+        line("WARN", "cdpcapture outdir empty - the module fail-closes by design")
+
+    typer.echo("\nmodules")
+    _load_modules()
+    names = registry.names()
+    risky = [n for n in names
+             if getattr(registry.get(n), "risk_level", "") == "exploit"]
+    line("OK" if names else "FAIL", f"{len(names)} plugins registered")
+    line("OK", f"exploit-class modules: {', '.join(risky) or '-'}")
+
+    typer.echo("")
+    if fails:
+        typer.echo(f"[x] {fails} blocking problem(s) - fix before an engagement")
+        raise typer.Exit(code=1)
+    typer.echo("[+] no blocking problems")
+
+
+
+def main() -> None:
+    """Console-script entry point (`saber` after `pip install -e .`)."""
     app()
+
+
+if __name__ == "__main__":
+    main()

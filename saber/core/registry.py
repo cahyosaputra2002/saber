@@ -31,8 +31,22 @@ class PluginRegistry:
         self._plugins: dict[str, SaberPlugin] = {}
 
     def register(self, plugin: SaberPlugin) -> None:
-        if plugin.name in self._plugins:
-            raise ValueError(f"plugin already registered: {plugin.name}")
+        """Register a plugin; idempotent for the same class, loud for a clash.
+
+        A module imported through two different paths (``saber.plugins.hydra``
+        and a bare ``hydra``) executes its module body twice and therefore
+        registers twice. That used to raise and take the whole process down for
+        a name that was in fact the same plugin. Same name + same class is now
+        a no-op; a *different* class claiming the same name is still an error.
+        """
+        existing = self._plugins.get(plugin.name)
+        if existing is not None:
+            if type(existing) is type(plugin):
+                return
+            raise ValueError(
+                f"plugin name conflict: {plugin.name!r} is claimed by both "
+                f"{type(existing).__name__} and {type(plugin).__name__}"
+            )
         self._plugins[plugin.name] = plugin
 
     def names(self) -> list[str]:

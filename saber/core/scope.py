@@ -33,6 +33,10 @@ deny:
 """
 
 
+class ScopeExpansionError(ValueError):
+    """A CIDR would expand into more targets than the run is allowed to hold."""
+
+
 @dataclass
 class ScopeDecision:
     """Result of a scope check. `allowed` is the ONLY field that gates action."""
@@ -142,18 +146,34 @@ class ScopeGate:
     @staticmethod
     def _normalize(target: str) -> str:
         """Extract the bare host from a target string: strip scheme, userinfo,
-        port, path and query. Hostile input must not smuggle a host past this."""
+        port, path and query. Hostile input must not smuggle a host past this.
+
+        IPv6 literals need their brackets removed *before* the port is split
+        off: `[2001:db8::5]:443` split naively on ':' yields '[', which is
+        unresolvable and therefore denied — fail-closed, but it made every
+        IPv6 engagement impossible. `urlsplit().hostname` does the bracketed
+        parse correctly, and a bare `2001:db8::5` (no scheme, no brackets) is
+        recognised before any URL parsing touches it.
+        """
         s = target.strip()
+        if not s:
+            return ""
+        try:                                   # bare IP, incl. bare IPv6
+            return str(ipaddress.ip_address(s))
+        except ValueError:
+            pass
         if "://" not in s:
             s = "//" + s
         try:
             parts = urlsplit(s)
+            host = parts.hostname                 # strips [] and the port
         except ValueError:
-            return ""
-        netloc = parts.netloc or parts.path  # accept bare "host" or "host:port"
-        if "@" in netloc:
-            netloc = netloc.rsplit("@", 1)[1]  # drop userinfo trick
-        host = netloc.split(":", 1)[0]         # drop port
+            return ""                             # malformed brackets etc.
+        if not host:
+            netloc = parts.netloc or parts.path
+            if "@" in netloc:
+                netloc = netloc.rsplit("@", 1)[1]
+            host = netloc.strip("[]").split(":", 1)[0]
         return host.strip().strip(".").lower()
 
     def check(self, target: str) -> ScopeDecision:
@@ -203,7 +223,7 @@ class ScopeGate:
     # ---------- expansion ----------
 
     @staticmethod
-    def expand_targets(targets: list[str]) -> list[str]:
+    def expand_targets(targets: list[str], max_hosts: int | None = None) -> list[str]:
         """Expand CIDR entries into their individual host addresses.
 
         A bare CIDR like 10.10.14.0/24 is only a scope *pattern*: `check()`
@@ -221,6 +241,20 @@ class ScopeGate:
                     net = ipaddress.ip_network(s, strict=False)
                 except ValueError:
                     continue
+                # Bound the work *before* materialising it: a mistyped /8 is
+                # 16.7 million host strings, 16.7M scope checks and 16.7M audit
+                # rows. Refuse it and make the operator decide explicitly.
+                if max_hosts is not None:
+                    count = net.num_addresses - (2 if net.version == 4
+                                                 and net.num_addresses > 2 else 0)
+                    if len(expanded) + count > max_hosts:
+                        raise ScopeExpansionError(
+                            f"{s} expands to {count:,} hosts, which would put "
+                            f"{len(expanded) + count:,} targets in this run "
+                            f"(limit {max_hosts:,}). Narrow the CIDR, or raise "
+                            f"guardrails.scan.max_expand_hosts / --max-hosts "
+                            f"deliberately."
+                        )
                 # net.hosts() excludes network and broadcast on IPv4.
                 expanded.extend(str(h) for h in net.hosts())
             else:
