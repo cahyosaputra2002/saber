@@ -834,6 +834,11 @@ class TriagePlugin(SaberPlugin):
         if self._client is None:
             self._client = HttpLlmClient(
                 base_url=cfg.llm_base_url,
+                # Egress policy follows the engagement config: loopback is
+                # free, remote needs an explicit opt-in (and is redacted
+                # unless the operator turned that off).
+                allow_remote=bool(getattr(cfg, "llm_allow_remote", False)),
+                redact_remote=bool(getattr(cfg, "llm_redact_remote", True)),
                 model=cfg.llm_model,
                 api_key_env=cfg.llm_api_key_env,
                 timeout_sec=cfg.llm_timeout_sec,

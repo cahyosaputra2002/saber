@@ -40,6 +40,7 @@ from typing import Any, Mapping, Sequence
 from ..core.evidence import Finding
 from ..core.http import HttpProvider, RealHttp
 from ..core.plugin import ModuleContext, SaberPlugin
+from ..core.securefile import read_secret_text
 from ..core.registry import registry
 
 MODES = (
@@ -286,7 +287,12 @@ def _looks_like_capture_path(target: str) -> bool:
     here — the audit entry names it explicitly, so the confusion is
     visible instead of silent."""
     t = (target or "").strip().lower()
-    return bool(t) and "://" not in t and t.endswith(".sh")
+    return bool(t) and "://" not in t and (t.endswith(".sh") or t.endswith(".sh.enc"))
+
+
+def _capture_files(root: Path) -> list[Path]:
+    """Return supported plaintext and encrypted capture artifacts."""
+    return sorted([*root.glob("*.sh"), *root.glob("*.sh.enc")])
 
 
 # ---------- the five deltas ----------
@@ -743,7 +749,7 @@ class SessionRpcPlugin(SaberPlugin):
         for target in targets:
             p = Path(target)
             if p.is_dir():
-                for f in sorted(p.glob("*.sh")):
+                for f in _capture_files(p):
                     cap = self._load(f, ctx)
                     if cap is not None:
                         captures.append((str(f), cap))
@@ -920,7 +926,7 @@ class SessionRpcPlugin(SaberPlugin):
         if not host:
             return []
         matched: list[tuple[str, Capture]] = []
-        for f in sorted(root.glob("*.sh")):
+        for f in _capture_files(root):
             cap = self._load(f, ctx)
             if cap is not None and _host_of(cap.url) == host:
                 matched.append((str(f), cap))
@@ -943,13 +949,13 @@ class SessionRpcPlugin(SaberPlugin):
             )
             return None
         try:
-            text = path.read_text(encoding="utf-8", errors="replace").strip()
-        except OSError as exc:
+            text = read_secret_text(path).strip()
+        except (OSError, RuntimeError, ValueError) as exc:
             ctx.evidence.audit(
                 actor=self.name,
                 action="target.skipped",
                 target=str(path),
-                detail={"reason": f"unreadable capture: {exc}"},
+                detail={"reason": f"cannot read/decrypt capture: {exc}"},
             )
             return None
         cap = parse_curl(text)

@@ -44,6 +44,7 @@ from urllib.parse import urlsplit
 from ..core.evidence import Finding
 from ..core.plugin import ModuleContext, SaberPlugin
 from ..core.registry import registry
+from ..core.securefile import harden_dir, write_secret_text
 
 DEFAULT_PORT = 9223
 DEFAULT_PAGES: list[str] = []
@@ -412,6 +413,7 @@ class CdpCapturePlugin(SaberPlugin):
         capture_timeout: int = DEFAULT_CAPTURE_TIMEOUT,
         max_captures: int = DEFAULT_MAX_CAPTURES,
         outdir: str = DEFAULT_OUTDIR,
+        encrypt_captures: bool = False,
         refresh_storage: bool | None = None,
         auth_headers: list[str] | None = None,
         capture_verbs: list[str] | None = None,
@@ -454,6 +456,7 @@ class CdpCapturePlugin(SaberPlugin):
         self._explicit_max = max_captures != DEFAULT_MAX_CAPTURES
         self.outdir = outdir
         self._explicit_outdir = outdir != DEFAULT_OUTDIR
+        self.encrypt_captures = encrypt_captures
         self.auth_headers = (
             list(auth_headers)
             if auth_headers is not None
@@ -489,6 +492,9 @@ class CdpCapturePlugin(SaberPlugin):
             self.max_captures = cfg.cdpcapture_max_captures
         if not self._explicit_outdir and cfg.cdpcapture_outdir:
             self.outdir = cfg.cdpcapture_outdir
+        if not getattr(self, "encrypt_captures", False):  # explicit arg wins
+            self.encrypt_captures = bool(
+                getattr(cfg, "cdpcapture_encrypt", False))
         if not self._explicit_refresh:
             self.refresh_storage = cfg.cdpcapture_refresh_storage
         if not self._explicit_auth_headers:
@@ -623,8 +629,9 @@ class CdpCapturePlugin(SaberPlugin):
         )
         budget_reached = len(core.records) > 0 and len(records) >= self.max_captures
 
-        outdir = Path(self.outdir)
-        outdir.mkdir(parents=True, exist_ok=True)
+        # Capture files carry live session cookies: directory 0700, files
+        # 0600, optionally encrypted (modules.cdpcapture.encrypt).
+        outdir = harden_dir(self.outdir)
         written = 0
         for rec in records:
             key = capture_key(rec.url, rec.method)
@@ -662,7 +669,12 @@ class CdpCapturePlugin(SaberPlugin):
                     got = None
                 if got:
                     rec.postData = got
-            out_path.write_text(build_curl(vars_like(rec)), encoding="utf-8")
+            wrote = write_secret_text(
+                outdir / f"{key}.sh",
+                build_curl(vars_like(rec)),
+                encrypt=bool(getattr(self, "encrypt_captures", False)),
+            )
+            out_path = Path(str(wrote["path"]))
             written += 1
             ctx.evidence.audit(
                 actor=self.name,
@@ -670,6 +682,8 @@ class CdpCapturePlugin(SaberPlugin):
                 target=rec.url,
                 detail={
                     "file": str(out_path),
+                    "encrypted": bool(wrote.get("encrypted")),
+                    "private": bool(wrote.get("private")),
                     "cookie_source": "extra_info"
                     if rec.extra_cookie
                     else "synthesized",

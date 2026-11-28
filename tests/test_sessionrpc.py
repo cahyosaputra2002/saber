@@ -26,6 +26,7 @@ from saber.core.evidence import EvidenceStore
 from saber.core.http import HttpResponse
 from saber.core.plugin import ModuleContext
 from saber.core.scope import Scope, ScopeGate
+from saber.plugins import sessionrpc as sessionrpc_mod
 from saber.plugins.sessionrpc import (
     DEFAULT_EVIL_ORIGIN,
     Capture,
@@ -465,6 +466,63 @@ def test_directory_target_expands_to_capture_files(tmp_path) -> None:
     plugin = SessionRpcPlugin(http=RaisingReplayHttp(), delay_sec=0)
     out = plugin.run([str(caps)], ctx)
     assert len(out["results"]) == 2 * len(plugin.modes)
+
+
+def test_encrypted_capture_files_are_discovered(tmp_path) -> None:
+    """`modules.cdpcapture.encrypt` writes `<key>.sh.enc`. The replay side
+    used to glob only `*.sh`, so every encrypted capture silently vanished."""
+    caps = tmp_path / "caps"
+    caps.mkdir()
+    write_capture(caps, "plain.sh")
+    (caps / "sealed.sh.enc").write_bytes(b"ciphertext")
+    assert sessionrpc_mod._looks_like_capture_path("sealed.sh.enc")
+    from saber.cli.app import _is_path_target
+
+    assert _is_path_target("missing-capture.sh.enc")
+    assert [p.name for p in sessionrpc_mod._capture_files(caps)] == [
+        "plain.sh",
+        "sealed.sh.enc",
+    ]
+
+
+def test_encrypted_capture_without_a_key_is_audited(tmp_path, monkeypatch) -> None:
+    caps = tmp_path / "caps"
+    caps.mkdir()
+    (caps / "sealed.sh.enc").write_bytes(b"ciphertext")
+    monkeypatch.delenv("SABER_CAPTURE_KEY", raising=False)
+    ctx = make_ctx(tmp_path, ["*.wing.com"], dry=True)
+    plugin = SessionRpcPlugin(http=RaisingReplayHttp(), delay_sec=0)
+
+    out = plugin.run([str(caps)], ctx)
+
+    assert out["results"] == []
+    rows = ctx.evidence._conn.execute(  # noqa: SLF001
+        "SELECT action, detail FROM audit_log"
+    ).fetchall()
+    assert any(
+        action == "target.skipped" and "decrypt" in str(detail)
+        for action, detail in rows
+    ), rows
+
+
+def test_encrypted_capture_roundtrips_when_the_key_is_present(
+    tmp_path, monkeypatch
+) -> None:
+    pytest.importorskip("cryptography")
+    from cryptography.fernet import Fernet
+
+    from saber.core.securefile import write_secret_text
+
+    monkeypatch.setenv("SABER_CAPTURE_KEY", Fernet.generate_key().decode())
+    caps = tmp_path / "caps"
+    caps.mkdir()
+    wrote = write_secret_text(caps / "sealed.sh", sample_curl(), encrypt=True)
+    assert str(wrote["path"]).endswith(".sh.enc")
+
+    ctx = make_ctx(tmp_path, ["*.wing.com"], dry=True)
+    plugin = SessionRpcPlugin(http=RaisingReplayHttp(), delay_sec=0)
+    out = plugin.run([str(caps)], ctx)
+    assert len(out["results"]) == len(plugin.modes)
 
 
 def test_exactly_one_request_per_capture_and_mode(tmp_path) -> None:
