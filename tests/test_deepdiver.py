@@ -1264,6 +1264,49 @@ def test_reproducer_navigation_error_is_unproven() -> None:
     assert verdict["checked_via"] == "failed"
 
 
+def test_reproducer_refuses_out_of_scope_route_before_navigating() -> None:
+    """The route comes from extracted page data; it must be gate-checked
+    before Page.navigate, not after the browser already fetched it."""
+    wire = FakeCdpWire()
+
+    verdict = CdpReproducer(
+        wire=wire,
+        settle_sec=0.0,
+        scope_allows=lambda url: "evil.test" not in url,
+    ).reproduce(_clickjacking_chain(), "https://evil.test")
+
+    assert verdict["reproduced"] is False
+    assert verdict["checked_via"] == "scope-refused"
+    assert verdict["requests"] == 0
+    assert not any(method == "Page.navigate" for method, _ in wire.commands)
+
+
+def test_reproducer_refuses_redirect_landing_out_of_scope() -> None:
+    """If a transport ignores the request guard, the landed URL is still
+    checked before any evidence is read out of that page."""
+
+    class RedirectWire(FakeCdpWire):
+        def command(self, method, params=None, timeout=10.0):
+            if method == "Page.getNavigationHistory":
+                self.commands.append((method, dict(params or {})))
+                return {
+                    "currentIndex": 0,
+                    "entries": [{"url": "https://evil.test/landing"}],
+                }
+            return super().command(method, params, timeout)
+
+    wire = RedirectWire()
+    verdict = CdpReproducer(
+        wire=wire,
+        settle_sec=0.0,
+        scope_allows=lambda url: "in-scope.test" in url,
+    ).reproduce(_clickjacking_chain(), "https://in-scope.test")
+
+    assert verdict["reproduced"] is False
+    assert verdict["checked_via"] == "scope-refused"
+    assert "evil.test" in verdict["reason"]
+
+
 def test_reproducer_page_never_loading_is_unproven() -> None:
     wire = FakeCdpWire(ready_state="interactive")
 
@@ -2273,6 +2316,126 @@ def test_browser_source_falls_back_to_the_page_when_http_fails() -> None:
     got = src.body("https://static.xx.fbcdn.net/x.js")
 
     assert (got.status, got.body) == (200, "var y=2;")
+
+
+def test_real_cdp_wire_fails_redirect_hop_before_it_leaves():
+    """A redirect to a deny host must be failed at Fetch.requestPaused, i.e.
+    before the browser sends the request. Checking the final URL afterwards
+    would already have contacted the target."""
+    from saber.plugins.deepdiver import _RealCdpWire
+
+    class FakeWs:
+        def __init__(self):
+            self.sent = []
+            self.inbox = []
+
+        def settimeout(self, _timeout):
+            pass
+
+        def send(self, raw):
+            msg = json.loads(raw)
+            self.sent.append(msg)
+            if msg["method"] == "Fetch.enable":
+                self.inbox.append({"id": msg["id"], "result": {}})
+            elif msg["method"] == "Page.navigate":
+                # paused requests arrive before the navigation completion
+                self.inbox.append({
+                    "method": "Fetch.requestPaused",
+                    "params": {
+                        "requestId": "allow-hop",
+                        "request": {"url": "http://in-scope.test/start"},
+                    },
+                })
+                self.inbox.append({
+                    "method": "Fetch.requestPaused",
+                    "params": {
+                        "requestId": "deny-hop",
+                        "request": {"url": "http://evil.test/landing"},
+                    },
+                })
+                self.inbox.append({"id": msg["id"], "result": {}})
+
+        def recv(self):
+            return json.dumps(self.inbox.pop(0))
+
+    wire = _RealCdpWire(port=9223, timeout=2)
+    ws = FakeWs()
+    wire._ws = ws
+    wire.set_request_guard(lambda url: "evil.test" not in url)
+
+    wire.command(
+        "Page.navigate", {"url": "http://in-scope.test/start"}, timeout=2
+    )
+
+    continued = [
+        m["params"]["requestId"]
+        for m in ws.sent
+        if m["method"] == "Fetch.continueRequest"
+    ]
+    failed = [
+        m["params"]["requestId"]
+        for m in ws.sent
+        if m["method"] == "Fetch.failRequest"
+    ]
+    assert continued == ["allow-hop"]
+    assert failed == ["deny-hop"]
+    assert wire.blocked_urls == ["http://evil.test/landing"]
+
+
+def test_browser_source_refuses_out_of_scope_navigation():
+    from saber.plugins.deepdiver import BrowserBundleSource
+
+    class GuardedWire:
+        def __init__(self):
+            self.calls = []
+
+        def command(self, method, params=None, timeout=10.0):
+            self.calls.append((method, dict(params or {})))
+            return {}
+
+    wire = GuardedWire()
+    source = BrowserBundleSource(
+        wire=wire, settle_sec=0,
+        scope_allows=lambda url: "evil.test" not in url,
+    )
+    fetched = source.page("https://evil.test/")
+
+    assert fetched.status == 0
+    assert "scope" in fetched.error.lower()
+    assert wire.calls == []
+
+
+def test_browser_source_refuses_out_of_scope_redirect_landing():
+    """The named URL is in scope but the page redirected out of it: the
+    landing HTML must never reach the collector."""
+    from saber.plugins.deepdiver import BrowserBundleSource
+
+    class RedirectingWire:
+        def __init__(self):
+            self.calls = []
+
+        def command(self, method, params=None, timeout=10.0):
+            self.calls.append((method, dict(params or {})))
+            if method == "Runtime.evaluate":
+                return {
+                    "result": {
+                        "value": {"url": "http://evil.test/landing", "html": "<html>secret</html>"}
+                    }
+                }
+            return {}
+
+    wire = RedirectingWire()
+    source = BrowserBundleSource(
+        wire=wire, settle_sec=0,
+        scope_allows=lambda url: "evil.test" not in url,
+    )
+    fetched = source.page("https://in-scope.test/")
+
+    assert fetched.status == 0
+    assert fetched.body == ""
+    assert "scope" in fetched.error.lower()
+    methods = [method for method, _ in wire.calls]
+    assert methods.count("Page.navigate") == 1
 
 
 def test_browser_source_reports_a_failed_navigation() -> None:

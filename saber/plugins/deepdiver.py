@@ -723,6 +723,34 @@ class _RealCdpWire:
         self.timeout = timeout
         self._ws: Any = None
         self._next_id = 1
+        self._responses: dict[int, dict[str, Any]] = {}
+        self._request_guard: Any = None
+        self._guard_enabled = False
+        self.blocked_urls: list[str] = []
+
+    def set_request_guard(self, guard: Any) -> None:
+        """Install a URL predicate for every document request, redirect hops
+        included. `Page.navigate` alone cannot enforce this: Chrome follows a
+        302 before the caller ever sees the final URL, so the guard has to sit
+        on the request itself."""
+        self._request_guard = guard
+
+    def _send(self, method: str, params: dict | None = None) -> int:
+        """Fire a command without waiting for its reply (event responses)."""
+        mid = self._next_id
+        self._next_id += 1
+        self._ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+        return mid
+
+    def _enable_request_guard(self) -> None:
+        if self._guard_enabled:
+            return
+        self.command(
+            "Fetch.enable",
+            {"patterns": [{"resourceType": "Document", "requestStage": "Request"}]},
+            timeout=self.timeout,
+        )
+        self._guard_enabled = True
 
     def _connect(self) -> None:
         if self._ws is not None:
@@ -748,20 +776,49 @@ class _RealCdpWire:
         self, method: str, params: dict | None = None, timeout: float = 10.0
     ) -> dict:
         self._connect()
+        if method == "Page.navigate" and self._request_guard is not None:
+            self._enable_request_guard()
         mid = self._next_id
         self._next_id += 1
         self._ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            if mid in self._responses:
+                response = self._responses.pop(mid)
+                if "error" in response:
+                    raise RuntimeError(f"{method}: {response['error']}")
+                return response.get("result", {})
             self._ws.settimeout(max(0.1, deadline - time.monotonic()))
             try:
                 msg = json.loads(self._ws.recv())
             except Exception:
                 continue
-            if msg.get("id") == mid:
+            if "method" in msg and self._request_guard is not None:
+                if msg["method"] == "Fetch.requestPaused":
+                    pause = msg.get("params") or {}
+                    request_id = pause.get("requestId")
+                    url = str((pause.get("request") or {}).get("url") or "")
+                    if request_id:
+                        if self._request_guard(url):
+                            self._send("Fetch.continueRequest", {"requestId": request_id})
+                        else:
+                            # The deny host is never contacted: the browser
+                            # asks us before sending, so a redirect hop is
+                            # stopped at the wire, not audited afterwards.
+                            self.blocked_urls.append(url)
+                            self._send(
+                                "Fetch.failRequest",
+                                {
+                                    "requestId": request_id,
+                                    "errorReason": "BlockedByClient",
+                                },
+                            )
+            elif msg.get("id") == mid:
                 if "error" in msg:
                     raise RuntimeError(f"{method}: {msg['error']}")
                 return msg.get("result", {})
+            elif isinstance(msg.get("id"), int):
+                self._responses[msg["id"]] = msg
         raise TimeoutError(f"CDP command timeout: {method}")
 
 
@@ -782,6 +839,7 @@ class CdpReproducer:
         wire: Any = None,
         victim_js: dict[str, Any] | None = None,
         victim_settle_sec: float = 5.0,
+        scope_allows: Any = None,
     ) -> None:
         self.port = port
         self.timeout = timeout
@@ -797,6 +855,7 @@ class CdpReproducer:
         # address is typed into a not-yet-bootstrapped input).
         self.victim_js = dict(victim_js or {})
         self.victim_settle_sec = victim_settle_sec
+        self._scope_allows = scope_allows
 
     def _victim_entry(self, route: str) -> tuple[str, float]:
         """Resolve the route's victim step: (JS expression, settle seconds
@@ -844,6 +903,21 @@ class CdpReproducer:
             out.append((sel, max(0.0, wait)))
         return out
 
+    @staticmethod
+    def _landed_url(wire: Any) -> str:
+        """Where the browser actually ended up, redirects included. Empty when
+        the transport cannot answer (a fake wire), so callers only enforce the
+        check when the fact is available."""
+        try:
+            history = wire.command("Page.getNavigationHistory", timeout=10.0)
+        except Exception:
+            return ""
+        entries = (history or {}).get("entries") or []
+        index = (history or {}).get("currentIndex")
+        if isinstance(index, int) and 0 <= index < len(entries):
+            return str((entries[index] or {}).get("url") or "")
+        return ""
+
     def reproduce(
         self,
         chain: dict[str, Any],
@@ -878,11 +952,22 @@ class CdpReproducer:
             }
         route = routes[0]
         url = urljoin(base_url, route)
+        if self._scope_allows is not None and not self._scope_allows(url):
+            return {
+                "reproduced": False,
+                "checked_via": "scope-refused",
+                "reason": f"navigation target is out of scope: {url}",
+                "route": route,
+                "url": url,
+                "requests": 0,
+            }
         wire = (
             self._wire
             if self._wire is not None
             else _RealCdpWire(self.port, self.timeout)
         )
+        if self._scope_allows is not None and hasattr(wire, "set_request_guard"):
+            wire.set_request_guard(self._scope_allows)
         try:
             wire.command("Page.enable", timeout=self.timeout)
             # hooks must be armed BEFORE page scripts run, so the page's
@@ -895,6 +980,20 @@ class CdpReproducer:
             nav = wire.command("Page.navigate", {"url": url}, timeout=self.timeout)
             if nav.get("errorText"):
                 raise RuntimeError(f"navigation failed for {url}: {nav['errorText']}")
+            landed = self._landed_url(wire)
+            if (
+                self._scope_allows is not None
+                and landed
+                and not self._scope_allows(landed)
+            ):
+                return {
+                    "reproduced": False,
+                    "checked_via": "scope-refused",
+                    "reason": f"redirect left scope: {landed}",
+                    "route": route,
+                    "url": landed,
+                    "requests": 1,
+                }
             deadline = time.monotonic() + self.timeout
             while True:
                 state = (
@@ -1147,6 +1246,7 @@ class BrowserBundleSource:
         settle_sec: float = 3.0,
         wire: Any = None,
         body_fallback: Any = None,
+        scope_allows: Any = None,
     ) -> None:
         """`body_fallback` is where bundle BODIES come from first.
 
@@ -1161,10 +1261,15 @@ class BrowserBundleSource:
         self.settle_sec = settle_sec
         self._wire = wire
         self._body_fallback = body_fallback
+        self._scope_allows = scope_allows
 
     def _connection(self) -> Any:
         if self._wire is None:
             self._wire = _RealCdpWire(self.port, self.timeout)
+        if self._scope_allows is not None and hasattr(self._wire, "set_request_guard"):
+            # Redirect hops are documents too: the guard must sit on the
+            # transport before the first navigation, not on the URL we named.
+            self._wire.set_request_guard(self._scope_allows)
         return self._wire
 
     def _evaluate(self, wire: Any, expression: str) -> dict[str, Any]:
@@ -1188,6 +1293,8 @@ class BrowserBundleSource:
 
     def page(self, url: str) -> Fetched:
         wire = self._connection()
+        if self._scope_allows is not None and not self._scope_allows(url):
+            return Fetched(0, url, "", f"scope refused navigation: {url}")
         try:
             nav = wire.command("Page.navigate", {"url": url}, timeout=self.timeout)
         except Exception as exc:
@@ -1202,7 +1309,12 @@ class BrowserBundleSource:
             return Fetched(0, url, "", str(exc))
         if not value:
             return Fetched(0, url, "", "empty DOM read")
-        return Fetched(200, str(value.get("url") or url), str(value.get("html") or ""))
+        final = str(value.get("url") or url)
+        if self._scope_allows is not None and not self._scope_allows(final):
+            # Defence in depth: even if a transport ignored the request guard,
+            # the body of an out-of-scope landing page is never returned.
+            return Fetched(0, url, "", f"scope refused redirect to: {final}")
+        return Fetched(200, final, str(value.get("html") or ""))
 
     def body(self, url: str) -> Fetched:
         """HTTP first (no CORS on a plain GET), page-context fetch second."""
@@ -1273,6 +1385,7 @@ class DeepdiverPlugin(SaberPlugin):
                 port=ctx.config.deepdiver_cdp_port,
                 timeout=float(self.timeout_sec),
                 body_fallback=HttpBundleSource(self.http, self.timeout_sec),
+                scope_allows=lambda url: bool(ctx.scope.check(url)),
             )
         return HttpBundleSource(self.http, self.timeout_sec)
 
@@ -1291,6 +1404,7 @@ class DeepdiverPlugin(SaberPlugin):
             return CdpReproducer(
                 port=ctx.config.deepdiver_cdp_port,
                 victim_js=ctx.config.deepdiver_victim_js,
+                scope_allows=lambda url: bool(ctx.scope.check(url)),
             )
         return None
 

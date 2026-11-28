@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ..core.binary import run_binary
 from ..core.evidence import Finding
 from ..core.plugin import ModuleContext, SaberPlugin
 
@@ -94,10 +95,7 @@ class VulnScanPlugin(SaberPlugin):
     # ---------- subprocess ----------
 
     def _default_runner(self, argv: list[str], timeout: int) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            argv, capture_output=True, timeout=timeout, text=True,
-            encoding="utf-8", errors="replace",
-        )
+        return run_binary(argv, timeout)
 
     def _build_argv(self, target_url: str) -> list[str]:
         exe = find_nuclei(self._binary)
